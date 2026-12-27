@@ -24,6 +24,7 @@ import {
   Status, Tabs, TextField, Toolbar, type Tone,
 } from './ui/admin';
 import ConsentCheck from './ui/ConsentCheck';
+import { DonationStatus } from '../public/DonationStatus';
 import { svgToDataUrl } from '../lib/svgToDataUrl';
 
 interface DonorPortalSectionProps {
@@ -475,6 +476,13 @@ export default function DonorPortalSection({
         </Section>
       )}
 
+      {/* Quien escanea la caja sin ser del equipo quiere saber a dónde va, no llenar la recepción. */}
+      {subTab === 'confirm' && linkedLot?.folio && !canUpdate && (
+        <Section>
+          <DonationStatus folio={linkedLot.folio} />
+          <p>¿Trabajas en el centro que la recibe? Entra con tu cuenta y registra la recepción aquí abajo.</p>
+        </Section>
+      )}
       {subTab === 'confirm' && <QrDeliveryScanner key={linkedLot?.folio} defaultFolio={linkedLot?.folio ?? ''} onConfirmed={() => void loadLots()} />}
 
       <Dialog

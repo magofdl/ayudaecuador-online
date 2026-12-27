@@ -664,3 +664,118 @@ test('OPE-20 · Ver y quitar el punto antes de aprobar', async ({ page, app, abr
   const item = body.items.find((i: { id: string }) => i.id === created.body.item.id);
   expect([item.latitude, item.longitude]).toEqual([null, null]);
 });
+
+/** Un PDF de una página con cada texto en su lugar, como la tabla del informe. */
+function pdfDePrueba(textos: [x: number, y: number, texto: string][]): Buffer {
+  const dibujo = textos.map(([x, y, t]) => `BT /F1 8 Tf 1 0 0 1 ${x} ${600 - y} Tm (${t}) Tj ET`).join('\n');
+  const partes = [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 800 600]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>',
+    '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>',
+    `<</Length ${dibujo.length}>>\nstream\n${dibujo}\nendstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const lugares = partes.map((parte, i) => {
+    const lugar = pdf.length;
+    pdf += `${i + 1} 0 obj\n${parte}\nendobj\n`;
+    return `${String(lugar).padStart(10, '0')} 00000 n \n`;
+  });
+  const tabla = pdf.length;
+  pdf += `xref\n0 6\n0000000000 65535 f \n${lugares.join('')}trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${tabla}\n%%EOF`;
+  return Buffer.from(pdf, 'latin1');
+}
+
+test('OPE-21 · Leer un boletín en PDF', async ({ page, app, abrir, entrar }) => {
+  const fila = (y: number, n: number, lugar: string, nombre: string, resto: string): [number, number, string][] =>
+    [[20, y, String(n)], [40, y, lugar], [260, y, 'Albergue temporal'], [360, y, nombre], [560, y, '2026-12-24'], [640, y, resto]];
+  const boletin = pdfDePrueba([
+    [20, 40, 'Se han activado 4 alojamientos temporales'],
+    [20, 60, 'Alojamientos temporales abiertos'],
+    ...fila(80, 1, 'Guayas Milagro Milagro', 'U.E. 17 de Septiembre', '80 243'),
+    ...fila(100, 2, 'Manabí Chone Convento', 'Escuela Inventada Aurora', '5 21'),
+    ...fila(120, 3, 'Los Ríos Vinces Antonio Sotomayor', 'Casa Inventada Horizonte', '3 9'),
+    [20, 160, 'Alojamientos temporales cerrados'],
+    ...fila(180, 1, 'Guayas Balzar Balzar', 'Albergue Dauvin', '2026-12-26'),
+  ]);
+  const enviado: string[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST') enviado.push(`${new URL(r.url()).pathname} ${r.postData() ?? ''}`); });
+
+  await entrar('coordinator');
+  await abrir('reportes');
+  await page.getByRole('tab', { name: 'Agregar' }).click();
+  await page.getByLabel('Boletín en PDF', { exact: true }).setInputFiles({ name: 'informe.pdf', mimeType: 'application/pdf', buffer: boletin });
+
+  // Anuncia 4 y trae 3: lo dice en vez de darlo por completo
+  await expect(page.getByText('El boletín dice 4 albergues abiertos y leímos 3')).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Cerraron y siguen publicados' }).getByRole('listitem')).toHaveCount(1);
+  await expect(page.getByRole('list', { name: 'Cerraron y siguen publicados' })).toContainText('Albergue Dauvin');
+  const faltan = page.getByRole('group', { name: 'Abiertos que no están publicados' });
+  await expect(faltan.getByRole('checkbox')).toHaveCount(2);
+  await expect(faltan).toContainText('Convento, Chone, Manabí. 21 personas');
+  expect(enviado.filter((r) => !r.includes('/auth/'))).toEqual([]);
+
+  await faltan.getByRole('checkbox', { name: /Horizonte/ }).uncheck();
+  await faltan.getByRole('button', { name: 'Enviar 1 a revisión' }).click();
+  await expect(page.getByText('Pega el enlace del boletín. Cada dato lleva su fuente.')).toBeVisible();
+  await faltan.getByLabel('Enlace del boletín').fill('https://example.org/informe.pdf');
+  await faltan.getByRole('button', { name: 'Enviar 1 a revisión' }).click();
+  await expect(page.getByText('Enviamos 1 albergue a «Por revisar».')).toBeVisible();
+  await expect(faltan.getByRole('checkbox')).toHaveCount(1);
+
+  const { body } = await app.api('GET', '/api/v1/intake?curation_state=en_cola', { rol: 'coordinator' });
+  const nuevos = body.items.filter((i: { title: string }) => /Inventada (Aurora|Horizonte)/.test(i.title));
+  expect(nuevos).toHaveLength(1);
+  expect(nuevos[0]).toMatchObject({
+    category: 'albergue', province: 'Manabí', city: 'Chone', curation_state: 'en_cola',
+    raw_text: 'Albergue: Escuela Inventada Aurora\nAbierto desde el 2026-12-24, según el boletín. Acogía a 21 personas de 5 familias.',
+    sources: [{ url: 'https://example.org/informe.pdf#page=1&fila=2' }],
+  });
+});
+
+test('OPE-22 · Leer el texto de la foto de un afiche', async ({ page, app, abrir, entrar }) => {
+  const foto = async (html: string) => {
+    const hoja = await page.context().newPage();
+    await hoja.setViewportSize({ width: 1000, height: 700 });
+    await hoja.setContent(`<body style="margin:60px;font:44px/1.5 sans-serif;color:#111;background:#fff">${html}</body>`);
+    const buffer = await hoja.screenshot({ type: 'png' });
+    await hoja.close();
+    return { name: 'afiche.png', mimeType: 'image/png', buffer };
+  };
+  const fuera: string[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST') fuera.push(new URL(r.url()).pathname); });
+  const conPermiso = new Set<string>();
+  const sinPermiso = new Set<string>();
+  page.context().on('response', (r) => {
+    const { pathname } = new URL(r.url());
+    (r.headers()['content-security-policy']?.includes('wasm-unsafe-eval') ? conPermiso : sinPermiso).add(pathname);
+  });
+
+  const elegir = page.locator('input[type=file][accept^="image/jpeg"]');
+  await entrar('coordinator');
+  await abrir('reportes');
+  await page.getByRole('tab', { name: 'Agregar' }).click();
+  await elegir.setInputFiles(await foto('Centro de acopio en Portoviejo<br>Reciben agua y frazadas<br>De ocho a cinco de la tarde'));
+  await page.getByRole('button', { name: 'Leer el texto de la foto' }).click();
+  const texto = page.getByLabel('Lo que dice el afiche', { exact: true });
+  await expect(texto).toHaveValue(/Centro de acopio en Portoviejo\nReciben agua y frazadas/, { timeout: 30_000 });
+  await expect(page.getByText('Revisa «Lo que dice el afiche»')).toBeVisible();
+  // El permiso para ejecutar el lector va solo en su archivo, nunca en la página
+  expect([...conPermiso]).toEqual([expect.stringMatching(/^\/assets\/worker\.min-[\w-]+\.js$/)]);
+  expect(sinPermiso).toContain('/');
+  expect(fuera.filter((r) => !r.includes('/auth/'))).toEqual([]);
+
+  await page.getByLabel('Enlace, mensaje o lugar').fill('Acopio inventado del afiche');
+  await page.getByRole('button', { name: 'Enviar a revisión', exact: true }).click();
+  await expect.poll(async () => {
+    const { body } = await app.api('GET', '/api/v1/intake?curation_state=en_cola', { rol: 'coordinator' });
+    return body.items.find((i: { title: string }) => i.title === 'Acopio inventado del afiche')?.ocr_text ?? '';
+  }).toContain('Reciben agua y frazadas');
+
+  // Una foto sin letras no llena nada
+  await page.getByRole('tab', { name: 'Agregar' }).click();
+  await elegir.setInputFiles(await foto(''));
+  await page.getByRole('button', { name: 'Leer el texto de la foto' }).click();
+  await expect(page.getByText('No encontramos texto en la foto')).toBeVisible({ timeout: 30_000 });
+  await expect(texto).toHaveValue('');
+});

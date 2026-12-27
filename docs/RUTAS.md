@@ -41,7 +41,7 @@ Sirven para reconocer la carretera en el mapa. **No sirven para medir distancias
 
 Una vía del seed lleva `route_ref` solo si **su fuente nombra la troncal** y ese número pasa por su provincia en OpenStreetMap. No se deduce por el nombre de los pueblos ni por cercanía.
 
-Hoy son diez:
+Por ejemplo:
 
 | Vía | Número | Dónde lo dice |
 | --- | --- | --- |
@@ -52,6 +52,7 @@ Hoy son diez:
 | v-43 | E15 | Su título |
 | v-50 | E15 | Su dirección |
 | v-51, v-52, v-53, v-55 | E15 | Su título |
+| v-82 | E25 | Su título y su dirección |
 
 Dos se quedan sin número a propósito:
 

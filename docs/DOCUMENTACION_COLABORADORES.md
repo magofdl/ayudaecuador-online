@@ -59,7 +59,10 @@ Los pasos por rol están en la [guía de uso](GUIA_DE_USO.md).
 - Abre la ficha de cualquier centro para consultar horarios, qué recibe con urgencia y si tiene verificación activa.
 - Para urgencias inmediatas (rescate vital, incendios, accidentes médicos), comunícate directamente con el **ECU 911**.
 
-### 3.2 Donar y seguir un envío con QR (`Panel → Donaciones`)
+### 3.2 Donar y seguir un envío con QR
+**Cualquier persona, sin cuenta (`#mi-donacion`):** dice qué lleva y a qué centro, y recibe un QR para pegar en la caja. No se le pide teléfono ni correo, y puede ser anónima. La lista de sus donaciones queda solo en su teléfono. Quien escanea ve a dónde va la caja; lo que escribió el donante se ve cuando el centro la recibe. Solo el equipo del centro confirma la llegada.
+
+**El equipo (`Panel → Donaciones`):**
 1. Elige si donas como persona, empresa u organización.
 2. Selecciona las categorías útiles (agua, alimentos, medicinas, kits de higiene, energía, veterinaria, etc.) y tu provincia.
 3. El sistema prioriza automáticamente las entidades activas según urgencia reportada y emergencias **validadas** en esa provincia.

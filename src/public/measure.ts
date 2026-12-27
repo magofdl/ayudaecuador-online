@@ -28,8 +28,8 @@ export interface Events {
   descargar_datos: object;
 }
 
-/** Aquí no se mide nada: hay claves privadas, o un pedido cifrado dentro de la dirección. */
-const SILENT = new Set(['seguimiento', 'relevo']);
+/** Aquí no se mide nada: hay claves privadas, el código de una donación o un pedido cifrado dentro de la dirección. */
+const SILENT = new Set(['seguimiento', 'relevo', 'mi-donacion']);
 export const isSilent = (view: string) => SILENT.has(view);
 
 /** Última barrera: si por error llega un teléfono, un código, un correo o un texto largo, no sale. */

@@ -58,3 +58,9 @@ Si hay una alerta vigente que alcanza la provincia, sale antes que el pronóstic
 Seguridad: dirección fija, sin seguir redirecciones, 6 segundos y 1 MB como máximo, y un solo pedido a la vez. El navegador no habla con Open-Meteo.
 
 Pruebas: `tests/lluvia-prevista.test.ts`, `tests/mapa-de-lluvia.test.ts` y el guion PUB-22. Ninguna necesita internet.
+
+## Líneas y nombres del dibujo
+
+- Al marcar un cantón se dibuja solo su contorno, sin las parroquias de adentro.
+- El grosor de las líneas es el mismo en un teléfono y en una computadora.
+- Primero lleva nombre la capital de la provincia y luego los cantones donde más llueve. Si un nombre no cabe sin tapar a otro, no sale en el dibujo, pero sí en la lista.

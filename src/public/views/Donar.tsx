@@ -72,6 +72,11 @@ export default function Donar({ near }: { near: Near }) {
           {wanted.length > 0 && <ItemList items={wanted} page={5} warnOld actionsEnabled={online} />}
           {reviewed.data && !wanted.length && <p>{fallback ? 'La copia disponible no tiene pedidos de donaciones. Puede haber pedidos nuevos que aún no descargaste.' : 'No tenemos pedidos de donaciones registrados.'}</p>}
         </section>
+        <section className="pub-stack" aria-labelledby="donar-qr">
+          <h2 className="pub-h2" id="donar-qr">Entérate cuando llegue</h2>
+          <p>Pega un código QR en tu caja. Cuando el centro la reciba, lo verás aquí. Puede ser anónimo.</p>
+          <div><ButtonLink variant="quiet" href="#mi-donacion">Crear mi QR</ButtonLink></div>
+        </section>
         <section className="pub-stack" aria-labelledby="donar-listo">
           <h2 className="pub-h2" id="donar-listo">¿Ya ayudaste?</h2>
           <p>Vale igual si lo llevaste a un centro o directo a una familia. Sube una foto y cuéntanos.</p>

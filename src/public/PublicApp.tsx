@@ -26,7 +26,9 @@ import YaAyude from './views/YaAyude';
 
 const Privacy = lazy(() => import('./Privacy'));
 const Provincia = lazy(() => import('./views/Provincia'));
+const DiaPorDia = lazy(() => import('./views/DiaPorDia'));
 const Datos = lazy(() => import('./views/Datos'));
+const MiDonacion = lazy(() => import('./views/MiDonacion'));
 const Terminos = lazy(() => import('./views/Terminos'));
 const Privacidad = lazy(() => import('./views/Privacidad'));
 
@@ -36,6 +38,7 @@ export const PUBLIC_VIEWS = {
   seguimiento: 'Consultar mi pedido',
   'donde-hay-ayuda': 'Dónde hay ayuda',
   donar: 'Quiero donar',
+  'mi-donacion': 'Un QR para tu donación',
   reportar: 'Reportar',
   mapa: 'Información',
   datos: 'Datos',
@@ -45,6 +48,7 @@ export const PUBLIC_VIEWS = {
   alertas: 'Alertas',
   necesidades: 'Lo que se necesita',
   provincias: 'Tu provincia',
+  'dia-por-dia': 'Día por día',
   'ya-ayude': 'Ya ayudé',
   muro: 'Así estamos ayudando',
   relevo: 'Lleva pedidos de ayuda',
@@ -60,7 +64,7 @@ const NAV: PublicView[] = ['ayuda', 'donar', 'reportar', 'mapa'];
 /** El menú de abajo, en el teléfono, tiene dos lados: hacer algo (pedir, donar, reportar) o informarse. */
 const BAR = [['', 'Ayuda', HandHeart], ['mapa', 'Información', MapIcon]] as const;
 /** Páginas del lado de la información. Las demás son del lado de la ayuda. */
-const INFORMS: PublicView[] = ['mapa', 'vias', 'lluvia', 'alertas', 'albergues', 'provincias', 'datos'];
+const INFORMS: PublicView[] = ['mapa', 'vias', 'lluvia', 'alertas', 'albergues', 'provincias', 'dia-por-dia', 'datos'];
 const CHROME = { paper: '#ffffff', sepia: '#fbf4e4', dark: '#0d131d' };
 
 /** Ubicación para ordenar centros. Solo vive en memoria; no se envía a ningún lado. */
@@ -173,8 +177,10 @@ export default function PublicApp({ view, packet }: { view: PublicView; packet?:
               {view === 'reportar' && <ReportForm key="reporte" kind="reporte" />}
               {view === 'donde-hay-ayuda' && <DondeHayAyuda near={near} />}
               {view === 'donar' && <Donar near={near} />}
+              {view === 'mi-donacion' && <Suspense fallback={<p role="status">Cargando…</p>}><MiDonacion /></Suspense>}
               {TOPIC_OF[view] && <Mapa key={view} near={near} initial={TOPIC_OF[view]} province={province} onProvince={setProvince} />}
               {view === 'provincias' && <Suspense fallback={<p role="status">Cargando…</p>}><Provincia province={province} onProvince={setProvince} /></Suspense>}
+              {view === 'dia-por-dia' && <Suspense fallback={<p role="status">Cargando…</p>}><DiaPorDia near={near} province={province} onProvince={setProvince} /></Suspense>}
               {view === 'datos' && <Suspense fallback={<p role="status">Cargando…</p>}><Datos /></Suspense>}
               {view === 'ya-ayude' && <YaAyude />}
               {view === 'muro' && <Muro />}

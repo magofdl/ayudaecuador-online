@@ -86,7 +86,7 @@ const sections = (onOpenRights: () => void): LegalSection[] => [
 
         <Sub>Donaciones de bienes</Sub>
         <Items>
-          <li><strong>Datos:</strong> contacto, qué donas, cantidad, provincia, centro y, si quieres, tu nombre. Al entregar: nombre de quien recibe, una nota, si hubo firma y la huella de una foto.</li>
+          <li><strong>Datos:</strong> qué donas, cantidad, provincia, centro y, si quieres, tu nombre. Si la registras en el panel, también un contacto. La lista de tus donaciones queda solo en tu teléfono. Al entregar: nombre de quien recibe, una nota, si hubo firma y la huella de una foto.</li>
           <li><strong>Para qué:</strong> coordinar y seguir la entrega.</li>
           <li><strong>Quién los ve:</strong> el equipo. Cuando el centro confirma que recibió, la donación sale en público. Tu nombre solo aparece si lo pediste; si no, dice «Anónimo».</li>
           <li><strong>Base legal:</strong> tu consentimiento y el interés legítimo de rendir cuentas.</li>

@@ -27,7 +27,7 @@ const ESPERADO: Record<string, [estado: string, canton: string]> = {
   'v-80': ['vigente', '0801'],
 };
 const registros = new Map(EL_NINO_2026_RECORDS.map((r) => [r.id, r]));
-const MEDIO: Record<string, string> = { 'v-43': 'Primicias', 'v-59': 'El Universo', 'v-74': 'Vistazo', 'v-75': 'El Telégrafo', 'v-77': 'Extra', 'v-78': 'Extra', 'v-79': 'Extra' };
+const MEDIO: Record<string, string> = { 'v-43': 'Primicias', 'v-59': 'El Universo', 'v-74': 'Vistazo', 'v-75': 'El Telégrafo', 'v-77': 'El Universo', 'v-78': 'Extra', 'v-79': 'Extra' };
 const parroquias = (province: string) => {
   const mapa = path.resolve(import.meta.dirname, '../public/geo/parroquias', `${PROVINCES[province].code}.geojson`);
   return readBoundaries(JSON.parse(fs.readFileSync(mapa, 'utf8')).features).parishes;
@@ -105,9 +105,17 @@ describe('emergencias del 25 de diciembre', { timeout: 60000 }, () => {
 
   it('Guayaquil queda al día y conserva el aviso anterior', () => {
     const r = registros.get('v-26')!;
-    assert.match(r.published_at, /^2026-12-25T/);
-    assert.match(r.summary, /20:35/);
-    assert.deepEqual(r.earlier!.map((e) => e.source_name), ['ECU 911']);
+    assert.match(r.published_at, /^2026-12-26T/);
+    assert.match(r.summary, /El 27 la marea alta es a las 09:32 y a las 22:07/);
+    assert.doesNotMatch(`${r.title} ${r.summary}`, /21:21|la mayor/, 'la marea del 26 ya pasó y no era la mayor');
+    assert.deepEqual(r.earlier!.map((e) => e.source_name), ['El Universo', 'ECU 911']);
     assert.ok(r.earlier![0].published_at < r.published_at);
+  });
+
+  it('la vía de Chanduy dice que son obras y conserva el primer aviso', () => {
+    const r = registros.get('v-77')!;
+    assert.doesNotMatch(r.title, /socavón/);
+    assert.match(r.summary, /no es un socavón/);
+    assert.deepEqual(r.earlier!.map((e) => e.source_name), ['Extra']);
   });
 });

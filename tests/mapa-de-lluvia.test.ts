@@ -40,6 +40,22 @@ describe('mapa de lluvia por cantón', () => {
     }
   });
 
+  it('al marcar un cantón sale solo su contorno, sin las parroquias de adentro', () => {
+    const { areas } = drawRain('Tungurahua', limites('Tungurahua'), dia('Tungurahua'))!;
+    const ambato = areas.find((a) => a.canton === 'Ambato')!;
+    const trazos = (d: string) => d.split('M').length - 1;
+    assert.ok(trazos(ambato.path) > 10, 'Ambato tiene muchas parroquias');
+    assert.equal(trazos(ambato.outline), 1);
+    for (const provincia of Object.keys(PROVINCES)) {
+      for (const a of drawRain(provincia, limites(provincia), dia(provincia))!.areas) assert.ok(a.outline.endsWith('Z') && !a.outline.includes('NaN'), a.canton);
+    }
+  });
+
+  it('donde más llueve lleva su nombre', () => {
+    const { labels } = drawRain('Tungurahua', limites('Tungurahua'), dia('Tungurahua', (c) => (/^Baños/.test(c) ? 'muy_alto' : null)))!;
+    assert.ok(labels.some((l) => /^Baños/.test(l.text)), labels.map((l) => l.text).join(', '));
+  });
+
   it('los nombres no se tapan ni se salen', () => {
     for (const provincia of Object.keys(PROVINCES)) {
       const { labels, width } = drawRain(provincia, limites(provincia), dia(provincia))!;

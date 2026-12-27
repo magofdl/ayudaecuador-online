@@ -25,8 +25,8 @@ describe('albergues abiertos del informe oficial', { timeout: 60000 }, () => {
   it('las personas suman lo mismo que el informe', () => {
     const personas = (id: string) => Number(/a (\d+) personas de \d+ familias/.exec(EL_NINO_2026_RECORDS.find((r) => r.id === id)!.summary)![1]);
     const total = [...ABIERTOS.map((r) => r.id), ...YA_ESTABAN].reduce((n, id) => n + personas(id), 0);
-    // El informe cuenta 2.214: van aparte la Escuela Margarita Cortés (115), la Unidad Educativa Atacames (73) y el exgeriátrico de Manta (106).
-    assert.equal(total, 2214 - 115 - 73 - 106);
+    // El informe cuenta 2.288: van aparte la Escuela Margarita Cortés (189), la Unidad Educativa Atacames (73) y el exgeriátrico de Manta (106).
+    assert.equal(total, 2288 - 189 - 73 - 106);
   });
 
   it('lo que está listo sin abrir pide preguntar antes, y lo cerrado no sale como activo', async () => {

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Image as ImageIcon, WifiOff } from 'lucide-react';
+import { Image as ImageIcon, ScanText, WifiOff } from 'lucide-react';
 import { SignIn } from './SignIn';
 import QuickReportsInbox from './QuickReportsInbox';
 import RightsInbox from './RightsInbox';
@@ -13,6 +13,7 @@ import {
 import LegalLine from '../public/LegalLine';
 
 const PointPickerMap = lazy(() => import('./PointPickerMap'));
+const BulletinReader = lazy(() => import('./BulletinReader'));
 
 export type IntakeTab = 'privados' | 'muro' | 'revisar' | 'publicados' | 'nuevo' | 'derechos';
 type IntakeFlow = 'centros' | 'necesidades' | 'vias_alertas';
@@ -282,6 +283,9 @@ export function QuickIntakeHub({
   const [noteTweet, setNoteTweet] = useState('');
   const [ocrText, setOcrText] = useState('');
   const [flyerPreview, setFlyerPreview] = useState<string | null>(null);
+  // La foto original, para leerla: la que se envía va reducida y su letra pequeña ya no se lee
+  const [flyerFile, setFlyerFile] = useState<File | null>(null);
+  const [photo, setPhoto] = useState<'reading' | 'clear' | 'blurry' | 'empty' | 'failed' | null>(null);
   const [showExtras, setShowExtras] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -428,9 +432,24 @@ export function QuickIntakeHub({
     try {
       const compressed = await compressImageToDataUrl(file);
       setFlyerPreview(compressed);
+      setFlyerFile(file);
+      setPhoto(null);
       setShowExtras(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo comprimir el flyer.');
+    }
+  }
+
+  async function readFlyer() {
+    if (!flyerFile) return;
+    setPhoto('reading');
+    try {
+      const { readPhoto } = await import('../lib/readPhoto');
+      const { text, clear } = await readPhoto(flyerFile);
+      if (text) setOcrText((before) => (before.trim() ? `${before.trim()}\n${text}` : text).slice(0, 2000));
+      setPhoto(!text ? 'empty' : clear ? 'clear' : 'blurry');
+    } catch {
+      setPhoto('failed');
     }
   }
 
@@ -1018,10 +1037,21 @@ export function QuickIntakeHub({
                   >
                     Quitar imagen
                   </Button>
+                  {isOnline && sessionRole !== 'public' && (
+                    <Button variant="quiet" compact icon={ScanText} busy={photo === 'reading'} disabled={!flyerFile} onClick={() => void readFlyer()}>
+                      {photo === 'reading' ? 'Leyendo…' : 'Leer el texto de la foto'}
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <div><Button variant="quiet" icon={ImageIcon} onClick={() => fileRef.current?.click()}>Agregar foto del afiche</Button></div>
               )}
+
+              {flyerPreview && photo === 'clear' && <Notice tone="info" live="status" title="Revisa «Lo que dice el afiche»">La lectura puede cambiar un nombre, una hora o un número. Compárala con la foto.</Notice>}
+              {flyerPreview && photo === 'blurry' && <Notice tone="warn" live="status" title="La foto se lee mal">El texto trae errores. Corrígelo mirando la foto, o usa una más nítida.</Notice>}
+              {flyerPreview && photo === 'empty' && <Notice tone="warn" live="status" title="No encontramos texto en la foto">Escríbelo tú en «Lo que dice el afiche».</Notice>}
+              {flyerPreview && photo === 'failed' && <Notice tone="danger" live="alert" title="No pudimos leer la foto">Inténtalo otra vez o escribe el texto a mano.</Notice>}
+              {(flyerPreview || ocrText) && <TextAreaField rows={ocrText ? 8 : 2} label="Lo que dice el afiche" value={ocrText} onChange={(e) => setOcrText(e.target.value)} />}
 
               <details className="adm-more" open={showExtras} onToggle={(e) => setShowExtras(e.currentTarget.open)}>
                 <summary>Más datos (opcional)</summary>
@@ -1063,7 +1093,6 @@ export function QuickIntakeHub({
                   </div>
                   <TextField label="Teléfono público del centro" type="tel" value={publicContact} onChange={(e) => setPublicContact(e.target.value)} />
                   <TextAreaField rows={2} label="Texto completo de la publicación" hint="Si en X sale cortada." value={noteTweet} onChange={(e) => setNoteTweet(e.target.value)} />
-                  <TextAreaField rows={2} label="Lo que dice el afiche" value={ocrText} onChange={(e) => setOcrText(e.target.value)} />
                 </div>
               </details>
 
@@ -1073,6 +1102,10 @@ export function QuickIntakeHub({
             </Fields>
           </form>
         </Section>
+      )}
+
+      {tab === 'nuevo' && sessionRole !== 'public' && isOnline && (
+        <Suspense fallback={<Skeleton rows={2} />}><BulletinReader onSent={() => void loadItems()} /></Suspense>
       )}
 
       {(onGoPhase2 || onOpenOntology) && (

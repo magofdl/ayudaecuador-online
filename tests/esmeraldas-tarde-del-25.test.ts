@@ -6,12 +6,12 @@ import { EL_NINO_2026_RECORDS } from '../server/elNino2026Seed.ts';
 import { PROVINCES, readBoundaries, readZone } from '../src/public/boundaries.ts';
 import { jsonFetch, startTestServer } from './helpers.ts';
 
-/** Estado, cantón, medio y hora de la nota de cada registro. */
+/** Estado, cantón, medio y hora de la nota de cada registro. La hora es del 25; si cambió después, va con su día. */
 const ESPERADO: Record<string, [estado: string, canton: string, medio: string, hora: string]> = {
   'v-60': ['cerrada_total', '0801', 'El Universo', '14:09'],
   'v-61': ['cerrada_total', '0801', 'El Universo', '14:09'],
   'v-62': ['vigente', '0804', 'El Universo', '14:09'],
-  'v-63': ['escalada', '0801', 'El Universo', '20:26'],
+  'v-63': ['escalada', '0801', 'Secretaría Nacional de Gestión de Riesgos', '2026-12-26T18:48'],
   'v-64': ['cerrada_total', '0806', 'El Universo', '12:52'],
   'v-65': ['en_monitoreo', '0801', 'Teleamazonas', '15:56'],
   'v-66': ['paso_parcial', '0801', 'El Universo', '16:31'],
@@ -38,7 +38,7 @@ describe('cierres de Esmeraldas, tarde del 25 de diciembre', { timeout: 60000 },
         assert.equal(item?.operational_status, estado, id);
         assert.equal(item.latitude, null, id);
         assert.equal(registros.get(id)!.source_name, medio, id);
-        assert.ok(registros.get(id)!.published_at.startsWith(`2026-12-25T${hora}`), id);
+        assert.ok(registros.get(id)!.published_at.startsWith(hora.includes('T') ? hora : `2026-12-25T${hora}`), id);
       }
     } finally {
       await server.stop();
@@ -56,9 +56,9 @@ describe('cierres de Esmeraldas, tarde del 25 de diciembre', { timeout: 60000 },
 
   it('la cifra de fallecidos es la última confirmada, y la anterior queda en el historial', () => {
     const { title, summary, earlier } = registros.get('v-63')!;
-    assert.match(title, /17 personas fallecidas/);
+    assert.match(title, /18 personas fallecidas/);
     assert.doesNotMatch(summary, /ocho/);
-    assert.deepEqual(earlier?.map((e) => e.published_at), ['2026-12-25T12:52:33-05:00']);
+    assert.deepEqual(earlier?.map((e) => e.published_at), ['2026-12-25T20:26:12-05:00', '2026-12-25T12:52:33-05:00']);
   });
 
   it('el mapa pinta el cantón del reporte, y solo la parroquia si la nota la nombra', () => {

@@ -3,8 +3,8 @@ import type { CuratedTimelineRecord } from './elNino2026Seed.ts';
 /** Informe de situación del que salen estos albergues. Al llegar otro corte se cambian estos datos y la tabla. */
 export const INFORME_ALBERGUES = {
   source_name: 'Secretaría Nacional de Gestión de Riesgos',
-  source_uri: 'https://www.gestionderiesgos.gob.ec/wp-content/uploads/2026/12/SitRep_No_167_Lluvias_29082026_al_26122026_10h48.pdf',
-  published_at: '2026-12-26T10:49:24-05:00',
+  source_uri: 'https://www.gestionderiesgos.gob.ec/wp-content/uploads/2026/12/SitRep_No_168_Lluvias_29082026_al_26122026_16h56.pdf',
+  published_at: '2026-12-26T17:18:03-05:00',
   dia: '26 de diciembre',
 } as const;
 

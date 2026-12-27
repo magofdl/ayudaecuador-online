@@ -31,7 +31,7 @@ export default function RainMap({ province, label, limits, day, chosen, onChoose
         {map.areas.map((a) => <path key={a.canton} d={a.path} className={rainColor(a.level)} onClick={onChoose && (() => onChoose(a.canton))} />)}
         <path d={map.cantonLines} className="pub-rain__line" />
         <path d={map.edge} className="pub-rain__edge" />
-        {picked && <path d={picked.path} className="pub-rain__on" />}
+        {picked && <path d={picked.outline} className="pub-rain__on" />}
         {map.labels.map((l) => <text key={l.text} x={l.x} y={l.y}>{l.text}</text>)}
       </svg>
       {below && <figcaption className="pub-item__meta">En gris, los cantones por debajo del nivel medio.</figcaption>}

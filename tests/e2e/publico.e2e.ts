@@ -6,7 +6,7 @@ import { expect, test } from './soporte/base.ts';
 import { CENTRO, crearCentro, llenarPedido, NOMBRE_CENTRO, pedidos, PRIVADO, publicarAyuda, subirFoto } from './soporte/datos.ts';
 
 const PAGINAS = {
-  '': '¿Qué necesitas?', ayuda: 'Necesito ayuda', seguimiento: 'Consultar mi pedido', 'donde-hay-ayuda': 'Dónde hay ayuda', donar: 'Quiero donar', reportar: 'Reportar', mapa: 'Qué está pasando', datos: 'Datos de la emergencia',
+  '': '¿Qué necesitas?', ayuda: 'Necesito ayuda', seguimiento: 'Consultar mi pedido', 'donde-hay-ayuda': 'Dónde hay ayuda', donar: 'Quiero donar', 'mi-donacion': 'Un QR para tu donación', reportar: 'Reportar', mapa: 'Qué está pasando', datos: 'Datos de la emergencia',
   vias: 'Qué está pasando', lluvia: 'Qué está pasando', albergues: 'Qué está pasando', alertas: 'Qué está pasando', necesidades: 'Dónde hace falta ayuda',
   provincias: 'Tu provincia', 'ya-ayude': 'Ya ayudé', muro: 'Así estamos ayudando', 'quienes-somos': /./, terminos: 'Términos de uso', privacidad: 'Política de privacidad',
 } as const;
@@ -170,6 +170,8 @@ test('PUB-08 · Mapa y sus capas', async ({ page, abrir }, info) => {
     await abrir(hash);
     await expect(page.getByRole('radio', { name: capa.split(' afectadas')[0] })).toBeChecked();
     await expect(page.getByRole('region', { name: capa }).getByRole('listitem').first()).toBeVisible();
+    // La lista sale antes que el mapa: sin esperar, a veces se cambia de página antes de que pida el dibujo
+    if (hash === 'alertas') await expect.poll(() => pedidas).toContain('cantones-dibujo.json');
   }
   await page.getByLabel('Provincia', { exact: true }).selectOption('Manabí');
   await expect(page.getByRole('region', { name: 'Vías afectadas en Manabí' }).getByRole('listitem').first()).toBeVisible();
@@ -615,6 +617,34 @@ test('PUB-25 · Ver dónde va a llover', async ({ page, abrir }, info) => {
   await expect(page.getByRole('list', { name: 'Resumen de Manabí' })).toBeVisible();
 });
 
+test('PUB-28 · Saber qué ha pasado, día por día', async ({ page, abrir }) => {
+  const hecho = (id: string, at: string, title: string, province: string, extra = {}) => ({ id, at, category: 'via', change: 'registro', title, province, source: { name: 'El Diario', url: 'https://example.org/nota' }, ...extra });
+  await page.route('**/api/public/history', (r) => r.fulfill({ json: { generated_at: new Date().toISOString(), events: [
+    hecho('c', '2026-12-25T16:00:00-05:00', 'Canoa – Jama', 'Manabí', { change: 'reabierta', source: null }),
+    hecho('b', '2026-12-25T10:00:00-05:00', 'Río desbordado en Cube', 'Esmeraldas', { category: 'alerta' }),
+    hecho('a', '2026-12-24T09:00:00-05:00', 'Vía cerrada: Canoa – Jama', 'Manabí'),
+  ] } }));
+  await abrir('vias');
+  await page.getByRole('link', { name: 'Qué ha pasado, día por día' }).click();
+  await expect.poll(() => new URL(page.url()).hash).toBe('#dia-por-dia');
+  await expect(page.getByRole('heading', { level: 1, name: 'Día por día' })).toBeVisible();
+  const viernes = page.getByRole('region', { name: 'Viernes, 25 de diciembre' });
+  await expect(viernes.getByRole('listitem')).toHaveCount(2);
+  await expect(viernes.getByRole('listitem').first()).toContainText('Ya hay paso: Canoa – Jama');
+  await expect(viernes.getByRole('listitem').first()).toContainText('Lo confirmó el equipo.');
+  const jueves = page.getByRole('region', { name: 'Jueves, 24 de diciembre' });
+  await expect(jueves).toBeHidden();
+  await page.getByRole('button', { name: 'Ver el día anterior' }).click();
+  await expect(jueves.getByRole('link', { name: /^El Diario/ })).toHaveAttribute('href', 'https://example.org/nota');
+
+  await page.getByLabel('Provincia', { exact: true }).selectOption('Manabí');
+  await expect(page.getByRole('heading', { level: 1, name: 'Día por día: Manabí' })).toBeVisible();
+  await expect(page.getByText('Río desbordado en Cube')).toBeHidden();
+  await expect(jueves).toBeVisible();
+  await page.getByLabel('Provincia', { exact: true }).selectOption('Loja');
+  await expect(page.getByText('Eso no significa que no haya pasado nada.')).toBeVisible();
+});
+
 test('PUB-27 · Saber qué vía ya se abrió', async ({ page, abrir }) => {
   const via = (id: string, province: string, lugar: string, extra = {}) => ({
     id, category: 'via', operational_status: 'habilitada', curation_state: 'aprobado', title: `Vía cerrada: ${lugar}`, summary: 'No hay paso.',
@@ -972,4 +1002,53 @@ test('PUB-24 · Archivos para Google', async ({ app }) => {
   expect(html).toContain(`<link rel="canonical" href="${PUBLIC_ORIGIN}/" />`);
   expect(html).toContain(`<meta property="og:url" content="${PUBLIC_ORIGIN}/" />`);
   expect(html).not.toContain('content="noindex');
+});
+
+test('PUB-32 · Poner un QR en mi donación', async ({ page, app, abrir, otraPersona }) => {
+  await abrir('donar');
+  await page.getByRole('link', { name: 'Crear mi QR' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Un QR para tu donación' })).toBeVisible();
+  await page.getByRole('button', { name: 'Crear mi QR' }).click();
+  await expect(page.getByText('Elige qué llevas.')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: /correo|teléfono|WhatsApp/i })).toHaveCount(0);
+
+  await page.getByRole('radio', { name: 'Agua segura' }).check();
+  await page.getByLabel('¿Qué va en la caja?').fill('Botellones inventados');
+  await page.getByLabel('¿Cuánto?').fill('3 cajas');
+  await page.getByLabel('¿De qué provincia sale?').selectOption('Pichincha');
+  await page.getByLabel('¿En qué provincia está el centro?').selectOption('Azuay');
+  await page.getByLabel('¿A qué centro la llevas?').selectOption({ index: 1 });
+  await page.getByRole('button', { name: 'Crear mi QR' }).click();
+
+  const mia = page.getByRole('listitem', { name: /^Donación DON-EC-/ });
+  await expect(mia.getByText('Todavía no llega')).toBeVisible();
+  const folio = (await mia.getAttribute('aria-label'))!.replace('Donación ', '');
+  await expect(mia.getByRole('img', { name: `Código QR de ${folio}` })).toBeVisible();
+  await page.reload();
+  await expect(mia.getByRole('img', { name: `Código QR de ${folio}` })).toBeVisible();
+
+  // En el papel salen solo las etiquetas
+  await page.evaluate(() => { window.print = () => {}; });
+  await mia.getByRole('button', { name: 'Imprimir etiquetas' }).click();
+  await page.emulateMedia({ media: 'print' });
+  await expect(page.locator('.pub-labels__one').filter({ visible: true })).toHaveCount(6);
+  await expect(page.locator('main')).toBeHidden();
+  await page.emulateMedia({ media: 'screen' });
+
+  const escanea = await otraPersona();
+  await abrir(`lote-${folio}`, escanea);
+  await expect(escanea.getByText('Todavía no llega')).toBeVisible();
+  await expect(escanea.getByRole('main')).not.toContainText('Botellones inventados');
+
+  const recibido = await app.api('POST', `/api/v1/donations/${folio}/confirm-qr`, { rol: 'super_admin', body: { receiver_name: 'Bodega Inventada' } });
+  expect(recibido.status).toBe(200);
+  await page.reload();
+  await expect(mia.getByText('¡Llegó!')).toBeVisible();
+  await expect(mia).not.toContainText('Bodega Inventada');
+  await escanea.reload();
+  await expect(escanea.getByText('¡Llegó!')).toBeVisible();
+
+  await mia.getByRole('button', { name: /^Quitar de este teléfono/ }).click();
+  await page.reload();
+  await expect(mia).toHaveCount(0);
 });
