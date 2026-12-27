@@ -1,13 +1,9 @@
 /**
- * Backend S3 para archivos privados (Garage, MinIO, AWS S3).
+ * Archivos privados en un bucket compatible con S3 (Garage, MinIO, AWS).
  *
- * Mismo formato en reposo que el backend de disco: el cifrado ocurre antes de
- * llegar aquí, así que un objeto en el bucket es byte a byte igual al archivo
- * que se habría escrito en disco. Eso permite migrar en ambos sentidos sin
- * resellar nada y sin tocar la clave LOPDP_HMAC_KEY.
- *
- * Se activa con PRIVATE_FILES_BACKEND=s3. Sin esa variable no se importa este
- * módulo, de modo que quien no use S3 no paga ninguna dependencia.
+ * El cifrado ocurre antes de enviar, igual que en disco: un objeto del bucket es
+ * byte a byte el archivo que se habría escrito, y se puede copiar sin descifrarlo.
+ * Se activa con PRIVATE_FILES_BACKEND=s3 (docs/ARCHIVOS_EN_S3.md).
  */
 import {
   DeleteObjectCommand,
@@ -17,55 +13,88 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import type { PrivateFiles } from './privateFiles.ts';
-import { seal, unseal } from './atRest.ts';
+import { needsSealing, seal, unseal } from './atRest.ts';
+import { assertKey, oneAtATime, SEALED_FOLDERS, type PrivateFiles } from './privateFiles.ts';
 
-interface S3Options {
+export interface S3Options {
   bucket: string;
   client: S3Client;
   prefix?: string;
 }
 
-export function createS3PrivateFiles(options: S3Options): PrivateFiles {
-  const { bucket, client } = options;
-  /** Prefijo opcional: deja espacio a otros usos del mismo bucket. */
-  const prefix = (options.prefix ?? '').replace(/^\/+|\/+$/g, '');
-  const keyOf = (key: string) => (prefix === '' ? key : `${prefix}/${key}`);
+const isMissing = (err: unknown) => ['NoSuchKey', 'NotFound'].includes((err as Error).name);
 
+/** Los bytes tal como están en el bucket, sin descifrar. Las claves son las mismas que en disco. */
+export function createBucket({ bucket: Bucket, client, prefix = '' }: S3Options) {
+  const root = prefix.replace(/^\/+|\/+$/g, '');
+  const base = root && `${root}/`;
+  const at = (key: string) => {
+    assertKey(key);
+    return { Bucket, Key: base + key };
+  };
+  return {
+    async read(key: string): Promise<Buffer | null> {
+      try {
+        const { Body } = await client.send(new GetObjectCommand(at(key)));
+        if (!Body) throw new Error(`El bucket respondió sin contenido: ${key}`);
+        return Buffer.from(await Body.transformToByteArray());
+      } catch (err) {
+        if (isMissing(err)) return null;
+        throw err;
+      }
+    },
+    async write(key: string, body: Buffer): Promise<void> {
+      await client.send(new PutObjectCommand({ ...at(key), Body: body }));
+    },
+    async delete(key: string): Promise<void> {
+      await client.send(new DeleteObjectCommand(at(key)));
+    },
+    async size(key: string): Promise<number> {
+      try {
+        return (await client.send(new HeadObjectCommand(at(key)))).ContentLength ?? 0;
+      } catch (err) {
+        if (isMissing(err)) return 0;
+        throw err;
+      }
+    },
+    /** Todo lo que hay bajo esa carpeta, también en subcarpetas. Sin carpeta, todo. */
+    async all(folder?: string): Promise<{ key: string; size: number }[]> {
+      const Prefix = folder ? `${at(folder).Key}/` : base;
+      const found: { key: string; size: number }[] = [];
+      let ContinuationToken: string | undefined;
+      do {
+        const page = await client.send(new ListObjectsV2Command({ Bucket, Prefix, ContinuationToken }));
+        for (const { Key = '', Size = 0 } of page.Contents ?? []) {
+          if (Key.startsWith(Prefix)) found.push({ key: Key.slice(base.length), size: Size });
+        }
+        ContinuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+      } while (ContinuationToken);
+      return found;
+    },
+  };
+}
+
+export function createS3PrivateFiles(options: S3Options): PrivateFiles {
+  const bucket = createBucket(options);
+  const alone = oneAtATime();
   const maxBytes = (Number(process.env.UPLOADS_MAX_MB) || 2000) * 1024 * 1024;
 
-  // S3 no tiene un "cuánto ocupa" barato: se calcula listando, y se cachea.
+  // Saber cuánto ocupa exige listar todo: se hace una vez y luego se lleva la cuenta.
+  // Un fallo no se recuerda: la próxima vez se vuelve a medir.
   let used: Promise<number> | null = null;
-  const measure = async (): Promise<number> => {
-    let total = 0;
-    let token: string | undefined;
-    do {
-      const page = await client.send(
-        new ListObjectsV2Command({
-          Bucket: bucket,
-          Prefix: prefix === '' ? undefined : `${prefix}/`,
-          ContinuationToken: token,
-        }),
-      );
-      for (const item of page.Contents ?? []) total += item.Size ?? 0;
-      token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
-    } while (token !== undefined);
-    return total;
+  const remember = (next: Promise<number>) => {
+    used = next;
+    next.catch(() => { if (used === next) used = null; });
+    return next;
   };
-  const usage = () => (used ??= measure());
-  const track = (delta: number) => {
-    used = usage().then((n) => Math.max(0, n + delta));
-  };
-  /** null cuando el objeto no existe: es el caso normal, no un fallo. */
-  const sizeOf = async (key: string): Promise<number> => {
-    try {
-      const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: keyOf(key) }));
-      return head.ContentLength ?? 0;
-    } catch (err) {
-      const name = (err as { name?: string }).name;
-      if (name === 'NotFound' || name === 'NoSuchKey') return 0;
-      throw err;
-    }
+  const usage = () => used ?? remember(bucket.all().then((items) => items.reduce((n, item) => n + item.size, 0)));
+  const track = (delta: number) => { if (used) remember(used.then((n) => Math.max(0, n + delta))); };
+
+  const write = async (key: string, plain: Buffer) => {
+    const body = seal(key, plain);
+    const before = await bucket.size(key);
+    await bucket.write(key, body);
+    track(body.length - before);
   };
 
   const files: PrivateFiles = {
@@ -73,69 +102,34 @@ export function createS3PrivateFiles(options: S3Options): PrivateFiles {
       return (await usage()) + bytes <= maxBytes * share;
     },
     async put(key, body) {
-      const target = keyOf(key);
-      const sealed = seal(key, body);
-      const before = await sizeOf(key);
-      await client.send(new PutObjectCommand({ Bucket: bucket, Key: target, Body: sealed }));
-      track(sealed.length - before);
+      await alone(key, () => write(key, body));
     },
     async get(key) {
-      try {
-        const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: keyOf(key) }));
-        const bytes = await res.Body?.transformToByteArray();
-        if (bytes === undefined) return null;
-        return unseal(key, Buffer.from(bytes));
-      } catch (err) {
-        const name = (err as { name?: string }).name;
-        if (name === 'NoSuchKey' || name === 'NotFound') return null;
-        throw err;
-      }
+      const raw = await bucket.read(key);
+      return raw && unseal(key, raw);
     },
-    async list(prefixKey) {
-      const dir = `${keyOf(prefixKey).replace(/\/+$/, '')}/`;
-      const names: string[] = [];
-      let token: string | undefined;
-      do {
-        const page = await client.send(
-          new ListObjectsV2Command({ Bucket: bucket, Prefix: dir, ContinuationToken: token }),
-        );
-        for (const item of page.Contents ?? []) {
-          const full = item.Key ?? '';
-          if (!full.startsWith(dir)) continue;
-          const rest = full.slice(dir.length);
-          // Solo el nivel actual, como hacía readdir: nada de nietos.
-          if (rest === '' || rest.includes('/') || rest.endsWith('.tmp')) continue;
-          names.push(`${prefixKey}/${rest}`);
-        }
-        token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
-      } while (token !== undefined);
-      return names;
+    async list(prefix) {
+      // Solo ese nivel, como una carpeta en disco.
+      return (await bucket.all(prefix)).map((item) => item.key)
+        .filter((key) => key.length > prefix.length + 1 && !key.slice(prefix.length + 1).includes('/'));
     },
     async remove(key) {
-      const before = await sizeOf(key);
-      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: keyOf(key) }));
-      track(-before);
+      await alone(key, async () => {
+        const before = await bucket.size(key);
+        await bucket.delete(key);
+        track(-before);
+      });
     },
     async sealExisting() {
-      // En S3 el contenido ya viaja sellado: put() sella al escribir. Los objetos
-      // antiguos sin sellar se re-escriben aquí leyéndolos en claro.
       let changed = 0;
-      for (const folder of ['reports', 'photos', 'wall', 'wall-photos', 'derechos']) {
+      for (const folder of SEALED_FOLDERS) {
         for (const key of await files.list(folder)) {
-          try {
-            const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: keyOf(key) }));
-            const bytes = await res.Body?.transformToByteArray();
-            if (bytes === undefined) continue;
-            const raw = Buffer.from(bytes);
-            // Si ya está sellado con la clave vigente, unseal no puede decirlo:
-            // se comprueba la cabecera mágica directamente.
-            const sealedAlready = raw.length >= 40 && raw.subarray(0, 4).toString() === 'AYC1';
-            if (sealedAlready) continue;
-            await files.put(key, unseal(key, raw));
+          await alone(key, async () => {
+            const raw = await bucket.read(key);
+            if (!raw || !needsSealing(raw)) return;
+            await write(key, unseal(key, raw));
             changed += 1;
-          } catch (err) {
-            console.error('[cifrado]', (err as Error).message);
-          }
+          }).catch((err: Error) => console.error('[cifrado]', err.message));
         }
       }
       return changed;
@@ -144,23 +138,27 @@ export function createS3PrivateFiles(options: S3Options): PrivateFiles {
   return files;
 }
 
-/** Lee la configuración del entorno. Devuelve null si falta algo obligatorio. */
-export function s3OptionsFromEnv(): S3Options | null {
-  const bucket = process.env.PRIVATE_FILES_S3_BUCKET?.trim();
-  const endpoint = process.env.PRIVATE_FILES_S3_ENDPOINT?.trim();
-  const accessKeyId = process.env.PRIVATE_FILES_S3_ACCESS_KEY?.trim();
-  const secretAccessKey = process.env.PRIVATE_FILES_S3_SECRET_KEY?.trim();
-  if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) return null;
-
+export function s3OptionsFromEnv(env: NodeJS.ProcessEnv = process.env): S3Options {
+  const read = (name: string) => env[`PRIVATE_FILES_S3_${name}`]?.trim() ?? '';
+  const need = (name: string) => {
+    const value = read(name);
+    if (!value) throw new Error(`Falta PRIVATE_FILES_S3_${name}.`);
+    return value;
+  };
   return {
-    bucket,
-    prefix: process.env.PRIVATE_FILES_S3_PREFIX?.trim() || undefined,
+    bucket: need('BUCKET'),
+    prefix: read('PREFIX'),
     client: new S3Client({
-      endpoint,
-      region: process.env.PRIVATE_FILES_S3_REGION?.trim() || 'garage',
+      endpoint: need('ENDPOINT'),
+      region: read('REGION') || 'garage',
       // Garage y MinIO sirven por ruta, no por subdominio.
       forcePathStyle: true,
-      credentials: { accessKeyId, secretAccessKey },
+      credentials: { accessKeyId: need('ACCESS_KEY'), secretAccessKey: need('SECRET_KEY') },
+      // Sin tope, un bucket que no contesta dejaría esperando a quien pide ayuda.
+      requestHandler: { connectionTimeout: 3000, requestTimeout: 10_000, throwOnRequestTimeout: true },
+      // Las sumas que el SDK añade por su cuenta no las entienden todos los servidores compatibles.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     }),
   };
 }
