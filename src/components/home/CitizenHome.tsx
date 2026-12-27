@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, HandHeart, LocateFixed, Megaphone, Users, X } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { ArrowRight, ChevronDown, HandHeart, LocateFixed, Megaphone, Users } from 'lucide-react';
 import { useSituation } from '../../hooks/useSituation';
 import { filterByProvince, normalizeText } from '../../lib/situation';
+import { Button, Field, FieldError } from '../../public/design/ui';
 import { ECUADOR_PROVINCES, type EmergencyAlertLevel, type PreviewCenter } from '../../types/sitedeck';
-import { SkeletonLine } from '../shell/ListSkeleton';
 import EcuadorMap from './EcuadorMap';
+import ExposedZones from './ExposedZones';
 import ProvinceSheetBar from './ProvinceSheetBar';
+import RainForecast from './RainForecast';
 import { AlertList, PointList, RoadList, type ListedPoint } from './SituationLists';
 
 interface CitizenHomeProps {
@@ -43,7 +44,8 @@ function distanceKm(a: Coordinates, b: Coordinates): number {
 function goToSection(id: string) {
   const section = document.getElementById(id);
   section?.focus({ preventScroll: true });
-  section?.scrollIntoView({ block: 'start' });
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  section?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -93,6 +95,7 @@ export default function CitizenHome({
   const alertLevels = useMemo(() => {
     const levels = new Map<string, EmergencyAlertLevel>();
     for (const alert of alerts.items) {
+      if (!alert.level) continue;
       for (const name of alert.provinces) {
         const key = normalizeText(name);
         const current = levels.get(key);
@@ -109,9 +112,13 @@ export default function CitizenHome({
     [openCenters]
   );
   const mapRoads = useMemo(
-    () => roads.items.map((r) => ({ id: r.id, latitude: r.latitude, longitude: r.longitude })),
+    () => roads.items.flatMap(({ id, latitude, longitude }) =>
+      latitude === null || longitude === null ? [] : [{ id, latitude, longitude }]),
     [roads.items]
   );
+
+  /** Vías de la lista que el mapa no puede mostrar: quien no ve la suya podría creer que está libre. */
+  const unplaced = visibleRoads.filter((r) => r.latitude === null || r.longitude === null).length;
 
   const centersByProvince = useMemo(() => {
     const counts = new Map<string, number>();
@@ -162,137 +169,93 @@ export default function CitizenHome({
     { href: '#puntos', id: 'puntos', feed: null, value: listed.length, one: 'punto de donación', many: 'puntos de donación' },
   ].map(({ feed, ...item }) => ({
     ...item,
-    waiting: feed?.status === 'loading' && feed.items.length === 0,
+    waiting: feed?.status === 'loading',
     missing: feed?.status === 'error' && feed.items.length === 0,
   }));
   const showPoints = Boolean(province || position);
 
   return (
-    <div className="space-y-12 sm:space-y-14">
-      <section
-        aria-labelledby="home-title"
-        className="grid items-start gap-x-12 gap-y-8 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]"
-      >
-        <div className="space-y-7">
-          <div className="space-y-3">
-            <h2
-              id="home-title"
-              className="max-w-[18ch] text-[clamp(1.875rem,1.4rem+1.9vw,2.75rem)] font-bold leading-[1.1] tracking-[-0.025em] text-[var(--ink-primary)]"
-            >
-              Qué pasa en tu provincia y cómo ayudar
-            </h2>
-            <p className="max-w-[52ch] text-pretty text-base leading-relaxed text-[var(--ink-secondary)]">
-              Alertas, vías afectadas y puntos de donación con su fuente. Si hay vidas en riesgo, llama al 911.
-            </p>
-          </div>
-
-          <div className="max-w-xl space-y-2">
-            <label htmlFor="home-province" className="block text-sm font-semibold text-[var(--ink-primary)]">
-              Provincia
-            </label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <select
-                id="home-province"
-                value={province}
-                onChange={(event) => selectProvince(event.target.value)}
-                className="nb-input h-12 w-full min-w-0 px-3 text-base sm:flex-1"
-              >
-                <option value="">Todo Ecuador</option>
-                {ECUADOR_PROVINCES.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-              <Button
-                variant="outline"
-                className="h-12 cursor-pointer px-4"
-                aria-describedby="home-location-note"
-                disabled={locating}
-                onClick={locate}
-              >
-                <LocateFixed aria-hidden="true" />
-                {locating ? 'Buscando…' : 'Puntos cerca de mí'}
-              </Button>
-            </div>
-            <p id="home-location-note" role="status" className="text-[0.8125rem] text-[var(--ink-muted)]">
-              {locationError || 'Tu ubicación se usa solo en este dispositivo.'}
-            </p>
-          </div>
-
-          <ul className="grid max-w-xl grid-cols-3 border-y border-[var(--border-hairline)]" aria-label={`Resumen de ${place}`}>
-            {counts.map((item, index) => (
-              <li key={item.id} className={index > 0 ? 'border-l border-[var(--border-hairline)]' : ''}>
-                <a
-                  href={item.href}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    goToSection(item.id);
-                  }}
-                  className={`group block py-4 pr-2 ${index > 0 ? 'pl-3 sm:pl-5' : ''}`}
-                >
-                  <span className="block text-3xl font-bold tabular-nums tracking-tight text-[var(--ink-primary)]">
-                    {item.waiting ? <SkeletonLine width="w-8" /> : item.missing ? '–' : item.value}
-                  </span>
-                  <span className="text-[0.8125rem] leading-tight text-[var(--ink-secondary)] group-hover:underline sm:text-sm">
-                    {item.missing ? `${item.many}: sin datos` : item.waiting ? item.many : plural(item.value, item.one, item.many)}
-                  </span>
-                </a>
-              </li>
-            ))}
-          </ul>
-
-          <div className="grid max-w-xl grid-cols-2 gap-2 sm:grid-cols-3">
-            <Button className="col-span-2 h-12 cursor-pointer px-4 sm:col-span-1" onClick={onDonate}>
-              <HandHeart aria-hidden="true" />
-              Donar insumos
-            </Button>
-            <Button variant="outline" className="h-12 cursor-pointer px-4" onClick={onReport}>
-              <Megaphone aria-hidden="true" />
-              Reportar
-            </Button>
-            <Button variant="outline" className="h-12 cursor-pointer px-4" onClick={onVolunteer}>
-              <Users aria-hidden="true" />
-              Ser voluntario
-            </Button>
-          </div>
+    <div className="pub-provincia">
+      <section aria-labelledby="home-title" className="pub-provincia__top">
+        <div className="pub-stack">
+          <h1 id="home-title" className="pub-h1" tabIndex={-1}>Qué pasa en tu provincia y cómo ayudar</h1>
+          <p className="pub-prose pub-soft">
+            Alertas, vías afectadas y puntos de donación con su fuente. Si hay vidas en riesgo, llama al 911.
+          </p>
         </div>
 
-        <div className="relative">
-          <EcuadorMap
-            points={mapPoints}
-            roads={mapRoads}
-            alertLevels={alertLevels}
-            selectedProvince={province}
-            onSelectProvince={selectProvince}
-            summary={`Mapa de Ecuador con ${mapPoints.length} puntos de donación y ${mapRoads.length} vías o puentes afectados. Usa la lista de provincias para filtrar.`}
-            className="mx-auto max-w-[36rem]"
-          />
-          {province && (
+        <div className="pub-stack">
+          <div className="pub-provincia__place">
+            <Field label="Provincia">
+              {(props) => (
+                <div className="pub-select">
+                  <select {...props} className="pub-input" value={province} onChange={(event) => selectProvince(event.target.value)}>
+                    <option value="">Todo Ecuador</option>
+                    {ECUADOR_PROVINCES.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={24} aria-hidden="true" />
+                </div>
+              )}
+            </Field>
             <Button
-              variant="secondary"
-              className="absolute right-0 top-0 h-11 cursor-pointer px-3"
-              onClick={() => selectProvince('')}
+              variant="quiet"
+              icon={LocateFixed}
+              aria-describedby="home-location-note"
+              busy={locating}
+              onClick={() => !locating && locate()}
             >
-              {province}
-              <X aria-hidden="true" />
-              <span className="sr-only">Quitar filtro de provincia</span>
+              {locating ? 'Buscando…' : 'Puntos cerca de mí'}
             </Button>
-          )}
+            <div role="alert">
+              <FieldError id="home-location-error">{locationError}</FieldError>
+            </div>
+          </div>
+          <p id="home-location-note" className="pub-hint">Tu ubicación se usa solo en este dispositivo.</p>
         </div>
+
+        <ul className="pub-news" aria-label={`Resumen de ${place}`}>
+          {counts.map((item) => (
+            <li key={item.id}>
+              <a
+                href={item.href}
+                onClick={(event) => {
+                  event.preventDefault();
+                  goToSection(item.id);
+                }}
+                className="pub-news__row"
+              >
+                <span className="pub-news__name">
+                  {item.waiting
+                    ? `Cargando ${item.many}…`
+                    : item.missing
+                      ? `No pudimos cargar ${item.many}`
+                      : `${item.value} ${plural(item.value, item.one, item.many)}`}
+                </span>
+                <ArrowRight size={22} strokeWidth={2.25} aria-hidden="true" />
+              </a>
+            </li>
+          ))}
+          <li className="pub-provincia__tomap">
+            <a
+              href="#mapa-provincia"
+              onClick={(event) => {
+                event.preventDefault();
+                goToSection('mapa-provincia');
+              }}
+              className="pub-news__row"
+            >
+              <span className="pub-news__name">Ver en el mapa</span>
+              <ArrowRight size={22} strokeWidth={2.25} aria-hidden="true" />
+            </a>
+          </li>
+        </ul>
       </section>
 
-      {province && (
-        <ProvinceSheetBar
-          province={province}
-          centers={filterByProvince(openCenters, province)}
-          roads={roads.status === 'error' && roads.items.length === 0 ? null : visibleRoads}
-          alerts={alerts.status === 'error' && alerts.items.length === 0 ? null : visibleAlerts}
-          loading={[roads, alerts].some((feed) => feed.status === 'loading' && feed.items.length === 0)}
-        />
-      )}
-
-      <div className="grid gap-x-12 gap-y-12 xl:grid-cols-2">
+      <div className="pub-provincia__feeds">
         <AlertList
           items={visibleAlerts}
           status={alerts.status}
@@ -300,10 +263,9 @@ export default function CitizenHome({
           province={province}
           onRetry={reload}
           action={
-            <Button variant="link" className="h-11 cursor-pointer px-0" onClick={() => onOpenInfra('news')}>
+            <button type="button" className="pub-link" onClick={() => onOpenInfra('news')}>
               Ver alertas y noticias
-              <ArrowRight aria-hidden="true" />
-            </Button>
+            </button>
           }
         />
         <RoadList
@@ -313,23 +275,40 @@ export default function CitizenHome({
           province={province}
           onRetry={reload}
           action={
-            <Button variant="link" className="h-11 cursor-pointer px-0" onClick={() => onOpenInfra('roads')}>
+            <button type="button" className="pub-link" onClick={() => onOpenInfra('roads')}>
               Ver o reportar vías
-              <ArrowRight aria-hidden="true" />
-            </Button>
+            </button>
           }
         />
       </div>
 
+      {province && <RainForecast province={province} onOpenAlerts={() => onOpenInfra('news')} />}
+
+      {province && <ExposedZones province={province} />}
+
+      <section id="mapa-provincia" tabIndex={-1} aria-label="Mapa de provincias" className="pub-provincia__map scroll-mt-20 outline-none">
+        <EcuadorMap
+          points={mapPoints}
+          roads={mapRoads}
+          alertLevels={alertLevels}
+          selectedProvince={province}
+          onSelectProvince={selectProvince}
+          summary={`Mapa de Ecuador con ${mapPoints.length} puntos de donación y ${mapRoads.length} vías o puentes afectados. Usa la lista de provincias para filtrar.`}
+        />
+        {unplaced > 0 && (
+          <p className="pub-hint">
+            {unplaced} {plural(unplaced, 'vía afectada no sale', 'vías afectadas no salen')} en este mapa porque la fuente no da el lugar exacto.{' '}
+            <button type="button" className="pub-link" onClick={() => goToSection('vias')}>Mira la lista</button>
+          </p>
+        )}
+      </section>
+
       <section id="puntos" tabIndex={-1} aria-labelledby="puntos-title" className="scroll-mt-20 outline-none">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-[var(--border-strong)] pb-3">
-          <h3 id="puntos-title" className="text-lg font-bold tracking-tight text-[var(--ink-primary)]">
+        <div className="pub-provincia__head">
+          <h2 id="puntos-title" className="pub-h2">
             {position ? 'Puntos de donación más cercanos' : province ? `Puntos de donación en ${province}` : 'Puntos de donación por provincia'}
-          </h3>
-          <Button variant="link" className="h-11 cursor-pointer px-0 md:h-8" onClick={onOpenCenters}>
-            Ver directorio completo
-            <ArrowRight aria-hidden="true" />
-          </Button>
+          </h2>
+          <button type="button" className="pub-link" onClick={onOpenCenters}>Ver directorio completo</button>
         </div>
 
         {showPoints ? (
@@ -337,32 +316,31 @@ export default function CitizenHome({
             <>
               <PointList points={listed.slice(0, POINTS_PREVIEW)} onOpen={onFocusCenter} />
               {listed.length > POINTS_PREVIEW && !position && (
-                <Button variant="outline" className="mt-5 h-11 cursor-pointer px-4" onClick={onOpenCenters}>
-                  Ver los {listed.length} puntos de {province}
-                </Button>
+                <div className="pt-5">
+                  <Button variant="quiet" onClick={onOpenCenters}>Ver los {listed.length} puntos de {province}</Button>
+                </div>
               )}
             </>
           ) : (
-            <p className="py-5 text-sm leading-relaxed text-[var(--ink-secondary)]">
+            <p className="pub-prose py-5">
               Todavía no hay puntos registrados en {province}. Prueba con una provincia vecina o usa «Puntos cerca de mí».
             </p>
           )
         ) : (
-          <ul className="grid grid-cols-2 gap-x-6 sm:gap-x-8 md:grid-cols-3 xl:grid-cols-4">
+          <ul className="pub-provincia__index">
             {ECUADOR_PROVINCES.map((name) => (
-              <li key={name} className="border-b border-[var(--border-hairline)]">
+              <li key={name}>
                 <button
                   type="button"
                   onClick={() => {
                     selectProvince(name);
                     window.requestAnimationFrame(() => goToSection('puntos'));
                   }}
-                  className="flex h-full min-h-12 w-full cursor-pointer items-center justify-between gap-3 text-left text-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent-ink)] hover:underline"
                 >
                   {name}
-                  <span className="tabular-nums text-[var(--ink-muted)]">
+                  <span className="pub-soft">
                     {centersByProvince.get(normalizeText(name)) ?? 0}
-                    <span className="sr-only"> puntos</span>
+                    <span className="pub-sr"> puntos</span>
                   </span>
                 </button>
               </li>
@@ -370,6 +348,23 @@ export default function CitizenHome({
           </ul>
         )}
       </section>
+
+      <div className="pub-provincia__actions">
+        <Button icon={HandHeart} onClick={onDonate}>Donar insumos</Button>
+        <Button variant="quiet" icon={Megaphone} onClick={onReport}>Reportar</Button>
+        <Button variant="quiet" icon={Users} onClick={onVolunteer}>Ser voluntario</Button>
+      </div>
+
+      {province && (
+        <ProvinceSheetBar
+          province={province}
+          centers={filterByProvince(openCenters, province)}
+          roads={roads.status === 'error' && roads.items.length === 0 ? null : visibleRoads}
+          alerts={alerts.status === 'error' && alerts.items.length === 0 ? null : visibleAlerts}
+          partial={{ roads: roads.status === 'error', alerts: alerts.status === 'error' }}
+          loading={[roads, alerts].some((feed) => feed.status === 'loading')}
+        />
+      )}
     </div>
   );
 }

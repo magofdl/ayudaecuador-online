@@ -15,11 +15,20 @@ Plataforma cívica abierta para pedir, dar y coordinar ayuda en emergencias en E
 | Cualquier persona | El equipo, con su cuenta |
 |---|---|
 | Pedir ayuda o reportar un daño | Atender pedidos y revisar reportes |
+| Saber dónde hay agua, comida, salud o techo | Publicar qué entrega cada centro y confirmarlo cada día |
 | Ver centros, albergues, vías y alertas en el mapa | Registrar donaciones y confirmar su llegada con QR |
 | Saber qué piden los centros y dónde llevarlo | Verificar noticias y publicar alertas |
 | Contar que ya ayudó, con una foto | Coordinar voluntarios y entidades |
 | Reportar a una persona o mascota perdida | Revisar esos reportes en privado |
 | Registrar un centro de acopio con su ciudad y el mapa | Aprobar centros y asignarles un gestor, que publica qué recibe y qué necesita |
+
+### Consultar albergues y necesidades sin conexión
+
+Con internet, abre **Mapa** y espera a que carguen **Albergues** o **Lo que se necesita**. El navegador guarda las dos listas públicas en ese dispositivo. Si pierdes la señal, vuelve a abrir el sitio en el mismo navegador. Puedes filtrar las listas por provincia sin descargar el mapa. Los albergues guardados también salen en **Dónde hay ayuda** y en **Necesito ayuda**, con su punto en el mapa y su distancia cuando se conocen. De las necesidades no se guarda ningún punto, porque pueden ser de una casa.
+
+Usa la recarga normal. Una recarga forzada que omite la caché necesita internet. Si el navegador bloquea el almacenamiento o se queda sin espacio, la aplicación avisa que podría perderse la copia al cerrar la página.
+
+Revisa la fecha de cada dato antes de salir. La lista avisa si pasaron más de 12 horas desde la última confirmación de una necesidad o más de 48 horas para un albergue. La copia vence a las 72 horas de la descarga. La fecha de descarga no garantiza que haya cupos. Al recuperar la conexión, la aplicación vuelve a consultar las listas y retira los registros que ya no están publicados.
 
 ## Empezar
 
@@ -35,7 +44,7 @@ npm run dev
 
 Abre http://localhost:3000. El sitio público está en la raíz y el panel del equipo en `/#panel`.
 
-No hace falta ninguna clave para probarlo. Sin clave de Google, el mapa usa OpenStreetMap.
+No hace falta ninguna clave para probarlo. El mapa usa OpenStreetMap, que es gratis.
 
 ### Entrar al panel en tu máquina
 
@@ -77,6 +86,7 @@ Las variables están explicadas en [.env.example](.env.example). Para un servido
 | `CURATOR_TOKENS` | Credenciales compartidas, de respaldo o para programas. Guarda huellas, nunca la credencial. |
 | `SESSION_SECRET` | Firma las sesiones del panel. |
 | `LOPDP_HMAC_KEY` | Cifra pedidos de ayuda, fotos y solicitudes de derechos. Guarda una copia: sin ella no se pueden leer. |
+| `RELAY_PRIVATE_KEY` | Activa el relevo: otra persona saca un pedido de ayuda de una zona sin señal, cifrado en un QR. |
 | `RECEIPT_SIGNING_KEY` | Firma recibos. |
 | `PHASE2_CONTACT_KEY` | Cifra los contactos de la búsqueda de personas. |
 | `PERSISTENCE_DIR`, `UPLOADS_DIR` | Dónde se guardan los datos y las fotos. |
@@ -126,13 +136,14 @@ portable/          Paquetes para llevar a otro servidor
 ## Limitaciones conocidas
 
 - Los datos viven en archivos, no en una base de datos: usa **un solo servidor** por carpeta de datos.
-- La mensajería, las donaciones, los reportes, las cargas en custodia, la ontología y las fuentes RSS agregadas se conservan al reiniciar. Las ideas de la comunidad, los reportes de agentes (A2A), las apps y sus claves, y las credenciales sin conexión (UCAN) siguen en memoria.
+- La mensajería, las donaciones, los reportes, las cargas en custodia, la ontología, las fuentes RSS agregadas, las apps de Paquidermus con sus claves, las ideas de la comunidad con sus apoyos y los reportes de agentes (A2A) se conservan al reiniciar. Las credenciales sin conexión (UCAN) siguen en memoria.
 - La app no envía correos. Los pedidos nuevos se avisan dentro del panel: alguien de coordinación debe tenerlo abierto.
-- Quien pide ayuda recibe un código, pero todavía no puede consultar el estado.
-- Sin conexión se puede consultar lo ya cargado. Un pedido enviado sin señal espera en el teléfono y sale al volver la conexión, pero la persona debe tener la página abierta o volver a abrirla.
+- Solo se puede consultar un pedido con su código y su clave privada. Los pedidos anteriores sin clave y los reportes no tienen seguimiento. [Cómo consultar y guardar el estado](docs/GUIA_DE_USO.md#consultar-mi-pedido).
+- Antes de enviar, la persona puede guardar un borrador de pedido y otro de reporte. Cada borrador queda cifrado con sus fotos en este navegador. Se abre por decisión de la persona y queda fuera de los reintentos automáticos. Quien use el mismo navegador también puede abrirlo.
+- Un pedido o reporte sin confirmar se guarda cifrado en el navegador, con sus fotos, y se envía al volver la señal, sin plazo. La persona debe tener la página abierta o volver a abrirla en el mismo navegador. La copia se pierde si se borran los datos del navegador. Para guardarla hace falta HTTPS o un servidor local, espacio disponible y un navegador compatible con IndexedDB y Web Crypto. [Qué ve la persona y cómo borrar la copia](docs/GUIA_DE_USO.md#cualquier-persona-sin-cuenta). Con el relevo activado, otra persona puede llevar un pedido de ayuda en su teléfono; en el QR no caben las fotos ni los textos muy largos.
 - Las solicitudes de derechos sobre datos personales aparecen en el panel de administración (Reportes, Datos personales) y se responden a mano.
-- Los pedidos de ayuda se cifran solo si el servidor tiene `LOPDP_HMAC_KEY`. Sin ella se guardan en claro y el servidor lo avisa al arrancar.
-- Las fichas de personas y mascotas se borran al vencer. Los pedidos de ayuda y los demás datos no se borran solos.
+- En el servidor, los pedidos de ayuda se cifran solo si tiene `LOPDP_HMAC_KEY`. Sin ella se guardan en claro: el servidor lo avisa al arrancar y el panel, a administración y coordinación.
+- Las fichas de personas y mascotas se borran al vencer. Los pedidos de ayuda recibidos por el servidor y los demás datos no se borran solos.
 
 ## Contribuir
 
@@ -142,6 +153,8 @@ portable/          Paquetes para llevar a otro servidor
 4. Corre `npm run lint`, `npm test`, `npm run build` y `npm run test:e2e`. Si no pasan, no se aprueba.
 5. En el PR explica el problema, qué cambia para la persona y cómo probarlo.
 6. No subas claves, datos personales reales ni fotos de víctimas.
+
+Si encontraste una vulnerabilidad, no abras un issue: sigue la [política de seguridad](SECURITY.md).
 
 Los PR pequeños, de un solo tema, entran más rápido.
 

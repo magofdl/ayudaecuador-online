@@ -1,36 +1,23 @@
-import { ArrowRight, Camera, ChartColumn, LifeBuoy, Map as MapIcon, Package, type LucideIcon } from 'lucide-react';
-import { useMapMode } from '../MapPanel';
-import HomeMore from './HomeMore';
+import { Camera, ChevronRight, HandHeart, LifeBuoy, MapPin, Package, type LucideIcon } from 'lucide-react';
+import HomeMore, { Situation } from './HomeMore';
 
-function Sign({ to, icon: Icon, name, sub }: { to: string; icon: LucideIcon; name: string; sub: string }) {
-  const big = to === 'ayuda';
+function Door({ to, icon: Icon, name, sub }: { to: string; icon: LucideIcon; name: string; sub: string }) {
   return (
-    <a className={`pub-sign pub-sign--${to}`} href={`#${to}`}>
-      <Icon size={big ? 52 : 36} strokeWidth={2} aria-hidden="true" />
-      <span>
-        <span className="pub-sign__name">{name}</span>
-        <span className="pub-sign__sub">{sub}</span>
-      </span>
-      <ArrowRight className="pub-sign__go" size={big ? 36 : 28} strokeWidth={2.75} aria-hidden="true" />
-    </a>
+    <li>
+      <a className="pub-door" href={`#${to}`}>
+        <Icon size={26} strokeWidth={2.25} aria-hidden="true" />
+        <span>
+          <span className="pub-news__name">{name}</span>
+          <span className="pub-door__sub">{sub}</span>
+        </span>
+        <ChevronRight size={22} strokeWidth={2.25} aria-hidden="true" />
+      </a>
+    </li>
   );
 }
 
-function Entry({ to, icon: Icon, name, sub }: { to: string; icon: LucideIcon; name: string; sub: string }) {
-  return (
-    <a className="pub-entry" href={`#${to}`}>
-      <Icon size={28} strokeWidth={2} aria-hidden="true" />
-      <span>
-        <span className="pub-entry__name">{name}</span>
-        <span className="pub-entry__sub">{sub}</span>
-      </span>
-      <ArrowRight className="pub-sign__go" size={24} strokeWidth={2.5} aria-hidden="true" />
-    </a>
-  );
-}
-
+/** Dos partes con los mismos nombres del menú de abajo: Ayuda e Información. Una sola acción principal. */
 export default function Home() {
-  const hasMap = useMapMode() !== 'none';
   return (
     <>
       <div className="pub-home">
@@ -38,15 +25,25 @@ export default function Home() {
           <h1 className="pub-home__title" tabIndex={-1}>¿Qué necesitas?</h1>
           <p className="pub-home__lead">Por las inundaciones en Ecuador. Gratis y sin registro.</p>
         </div>
-        <nav className="pub-signs" aria-label="Qué quieres hacer">
-          <Sign to="ayuda" icon={LifeBuoy} name="Necesito ayuda" sub="Agua, comida, medicinas o techo" />
-          <Sign to="donar" icon={Package} name="Quiero donar" sub="Dónde y qué llevar" />
-          <Sign to="reportar" icon={Camera} name="Reportar" sub="Una vía, una inundación, un daño" />
-        </nav>
-        <div className="pub-entries">
-          <Entry to="mapa" icon={MapIcon} name={hasMap ? 'Ver el mapa de la emergencia' : 'Ver la lista de la emergencia'} sub="Vías cerradas, albergues, alertas y centros" />
-          <Entry to="panel" icon={ChartColumn} name="Panel de información" sub="Revisa los datos, sus fuentes y lo que se ha verificado" />
-        </div>
+        <section className="pub-home__help" aria-labelledby="inicio-ayuda">
+          <h2 className="pub-h2 pub-home__part" id="inicio-ayuda"><HandHeart size={26} strokeWidth={2.25} aria-hidden="true" /> Ayuda</h2>
+          <nav aria-label="Qué quieres hacer">
+            <a className="pub-sign pub-sign--ayuda" href="#ayuda">
+              <LifeBuoy size={44} strokeWidth={2} aria-hidden="true" />
+              <span>
+                <span className="pub-sign__name">Necesito ayuda</span>
+                <span className="pub-sign__sub">Agua, comida, medicinas o techo</span>
+              </span>
+            </a>
+            <ul>
+              <Door to="donde-hay-ayuda" icon={MapPin} name="Dónde hay ayuda" sub="Albergues y lugares donde la entregan" />
+              <Door to="donar" icon={Package} name="Quiero donar" sub="Dónde y qué llevar" />
+              <Door to="reportar" icon={Camera} name="Reportar" sub="Una vía cerrada o un daño" />
+            </ul>
+          </nav>
+          <p className="pub-home__track">¿Ya pediste ayuda? <a href="#seguimiento">Consultar mi pedido</a></p>
+        </section>
+        <Situation />
       </div>
       <HomeMore />
     </>

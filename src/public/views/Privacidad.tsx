@@ -1,6 +1,7 @@
 import { Button } from '../design/ui';
 import LegalPage, { Items, type LegalSection } from '../LegalPage';
 import { LEGAL } from '../legal';
+import { GA_ID } from '../../lib/analyticsId';
 
 const correo = <a href={`mailto:${LEGAL.correo}`}>{LEGAL.correo}</a>;
 const Sub = ({ children }: { children: string }) => <h3 className="pub-h3">{children}</h3>;
@@ -34,7 +35,8 @@ const sections = (onOpenRights: () => void): LegalSection[] => [
         <Sub>Pedir ayuda</Sub>
         <Items>
           <li><strong>Datos:</strong> qué pasa, lugar o ubicación exacta, teléfono y, si quieres, detalles y hasta 3 fotos.</li>
-          <li><strong>Para qué:</strong> coordinar la ayuda y contactarte.</li>
+          <li><strong>Para qué:</strong> coordinar la ayuda, contactarte y permitirte consultar el estado.</li>
+          <li><strong>Consulta privada.</strong> Quien tenga el código y la clave privada puede ver el estado y la fecha de actualización. Al consultar, enviamos ambos al servidor. Junto con el pedido guardamos una huella para comprobar la clave. La app no guarda la clave ni puede recuperarla.</li>
           <li><strong>Quién los ve:</strong> solo administración y coordinación. No se publican.</li>
           <li><strong>Base legal:</strong> tu consentimiento, o proteger la vida de alguien en peligro.</li>
         </Items>
@@ -171,7 +173,8 @@ const sections = (onOpenRights: () => void): LegalSection[] => [
         <Items>
           <li><strong>El público,</strong> solo lo que decimos en la sección 2. También sale por nuestros enlaces de datos abiertos, así que otros sitios pueden copiarlo.</li>
           <li><strong>El proveedor del servidor:</strong> {LEGAL.servidorProveedor}. Guarda los datos por encargo nuestro.</li>
-          <li><strong>Mapas:</strong> OpenStreetMap o Google Maps reciben tu IP y la zona que miras cuando abres un mapa.</li>
+          <li><strong>Mapas:</strong> OpenStreetMap recibe tu IP y la zona que miras cuando abres un mapa.</li>
+          {GA_ID && <li><strong>Google Analytics:</strong> solo si aceptas que contemos tu visita. Recibe las páginas que abres, los pasos que tocas en un formulario, el sitio desde el que llegaste, tu tipo de teléfono y una ubicación aproximada que calcula con tu conexión. No recibe lo que escribes, qué ayuda pides, tus fotos, tu teléfono, tu ubicación exacta ni tus códigos. No se usa en la búsqueda de personas, en la consulta de un pedido ni en el panel.</li>}
           <li><strong>Autoridades o equipos de rescate,</strong> si la ley lo exige o hace falta para proteger una vida.</li>
         </Items>
         <p>La app también puede conectarse a estos servicios. Activos hoy: {LEGAL.serviciosActivos}.</p>
@@ -203,7 +206,7 @@ const sections = (onOpenRights: () => void): LegalSection[] => [
         <Items>
           <li><strong>Fichas de personas y mascotas, y sus solicitudes:</strong> tienen fecha de vencimiento desde que se crean. Lo normal son 60 días y nunca más de 180. Al vencer salen de la app. La copia del servidor puede tardar más en borrarse.</li>
           <li><strong>Avisos de testigos:</strong> 24 horas.</li>
-          <li><strong>Pedidos, reportes y muro:</strong> no tienen borrado automático. El equipo puede archivar los pedidos y reportes, pero se conservan, con el registro de quién cambió su estado. Se borran si tú lo pides. Al borrarlos se borran también sus fotos. Si un reporte ya se publicó, su publicación se retira aparte.</li>
+          <li><strong>Pedidos, reportes y muro:</strong> no tienen borrado automático. El equipo puede archivar los pedidos y reportes, pero se conservan, con el registro de quién cambió su estado. Se borran si tú lo pides. Al borrarlos se borran también sus fotos. Queda solo su código y una clave al azar, para que un teléfono que lo vuelva a enviar tarde no lo cree otra vez. Si un reporte ya se publicó, su publicación se retira aparte.</li>
           <li><strong>Voluntarios, donaciones, entidades, infraestructura, mensajes, publicaciones y registros de seguridad:</strong> tampoco tienen borrado automático. Los conservamos para llevar el control de qué se necesitó, qué se hizo y quién lo revisó. Puedes pedirnos el borrado de tus datos.</li>
           <li><strong>Copias de respaldo:</strong> si existen, un dato borrado puede seguir en ellas hasta que se reemplacen.</li>
         </Items>
@@ -216,11 +219,20 @@ const sections = (onOpenRights: () => void): LegalSection[] => [
     title: 'Lo que queda en tu teléfono',
     body: (
       <>
-        <p>No usamos cookies de publicidad ni de estadística. Solo hay cookies de sesión para el equipo: duran hasta 12 horas. Cuando alguien del equipo entra con su cuenta, guardamos su nombre en la sesión y en el registro de los cambios que hace.</p>
+        <p>{GA_ID
+          ? 'No usamos cookies de publicidad. Si aceptas que contemos tu visita, Google Analytics guarda cookies de estadística hasta 90 días. Si dices que no, o no contestas, no se guardan. Puedes cambiar tu respuesta al final de cada página. También hay cookies de sesión para el equipo: duran hasta 12 horas.'
+          : 'No usamos cookies de publicidad ni de estadística. Solo hay cookies de sesión para el equipo: duran hasta 12 horas.'} Cuando alguien del equipo entra con su cuenta, guardamos su nombre en la sesión y en el registro de los cambios que hace.</p>
         <Items>
+          <li>Si eliges guardar el estado de un pedido, se conserva una sola copia cifrada en este dispositivo. La hora de consulta se guarda sin cifrar para controlar el plazo de 24 horas. Al vencer, la app descarta la copia la próxima vez que la comprueba. Puedes borrarla antes en «Consultar mi pedido».</li>
           <li>Tu navegador guarda preferencias, como la pantalla oscura, y datos públicos para usar la app sin internet.</li>
-          <li>Si dejas un pedido o reporte a medias, el borrador queda en esa pestaña, con el teléfono y la ubicación. Se borra al enviarlo o cerrar la pestaña. Las fotos no se guardan ahí.</li>
-          <li>Si envías un pedido o reporte y no hay señal, se guarda completo en este teléfono, con tus fotos, hasta que se envíe o lo borres. Al enviarse solo queda tu código. Quien use este teléfono puede enviarlo o borrarlo.</li>
+          <li>Mientras llenas un formulario nuevo, el texto, el teléfono y la ubicación se conservan en la pestaña para que puedas volver. Las fotos no se guardan en esa copia temporal.</li>
+          <li>Si pulsas «Guardar borrador», el texto, el teléfono, la ubicación y las fotos que hayas agregado se guardan cifrados en este navegador, incluso si cierras la pestaña. La clave de cifrado del borrador queda en el mismo navegador. Cualquiera que lo use puede abrir el borrador. Si compartes el dispositivo, evita guardarlo o bórralo al terminar.</li>
+          <li>Puedes guardar un borrador de pedido y otro de reporte. No se envían al recuperar la señal. Vuelve al formulario para continuar o pulsa «Borrar borrador» y confirma. Si decides enviarlo, debes aceptar el uso de tus datos. Al confirmar la entrega o guardar el envío pendiente, la app elimina el borrador que abriste.</li>
+          <li>Si envías un pedido o reporte y no se confirma que llegó, se guarda cifrado en este navegador y se envía al volver la señal. Incluye el teléfono, la ubicación y las fotos que agregaste. La clave de cifrado de esa copia se guarda en el mismo navegador. La clave privada para consultar el pedido no se guarda.</li>
+          <li>Cualquiera que use este navegador puede abrir esa copia: ver los avisos y los códigos, enviar o borrar lo pendiente y abrir el texto de un envío rechazado para corregirlo. Si compartes el teléfono, puedes borrarla en el mismo aviso.</li>
+          <li>Lo que falta enviar no vence: la copia queda hasta que se confirme la entrega o la borres. También se pierde si borras los datos del navegador, o si el navegador borra los del sitio para liberar espacio o por falta de uso. Al confirmarse la entrega se borra el contenido y queda solo el código, hasta que pulses «Ya lo anoté».</li>
+          <li>Si ya tenías envíos pendientes de la versión anterior, la aplicación los cifra en el mismo navegador y los envía igual. Si el navegador no puede cifrarlos, los conserva como estaban hasta enviarlos. Borrar la copia del dispositivo detiene los reintentos. No retira un envío que ya recibió el equipo.</li>
+          <li>Si pides que otra persona lleve tu pedido, va cifrado en un código: su teléfono lo guarda hasta entregarlo, máximo 7 días, y no puede leerlo. No incluye tus fotos. Borrar tu copia no lo detiene.</li>
           <li>Si usas el panel sin conexión, algunos formularios esperan en el teléfono hasta enviarse, con los datos que escribiste.</li>
           <li>Si buscas centros cercanos, tu ubicación no sale de tu teléfono.</li>
         </Items>

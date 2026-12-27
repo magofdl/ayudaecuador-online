@@ -1,23 +1,35 @@
 import { ROAD_STRETCHES } from '../data/roadStretches';
-import type { Point } from './data';
+import type { Area, Item, Point, Zone } from './data';
+import type { Route } from './routes';
 
 export interface MapPoint extends Point { id: string; title: string; kind: 'center' | 'closed' | 'trouble'; stretch?: string }
 
-/** Lo mismo para los dos mapas: el de Google y el de OpenStreetMap. */
 export interface PublicMapProps {
   points: MapPoint[];
   from: Point | null;
   fit?: number;
+  /** Provincia elegida: se encuadra y se dibujan sus cantones y parroquias. */
+  province?: string;
+  /** Zona de la alerta elegida: se pinta y se encuadra. */
+  zone?: Zone;
+  /** Contornos propios de la alerta elegida: se pintan según su severidad y se encuadran. */
+  area?: Area[];
+  /** Alertas que se pintan por cantón mientras no hay una elegida. */
+  alerts?: Item[];
+  /** Albergues que se cuentan por cantón: muchos no tienen punto exacto. */
+  shelters?: Item[];
+  /** Troncal de la vía elegida: se dibuja tenue, debajo de su punto o su tramo. */
+  route?: Route;
   selected?: string | null;
   onSelect: (id: string) => void;
-  onFail: () => void;
   wheelZoom: boolean;
 }
 
-export const COUNTRY = { lat: -1.45, lng: -78.9 };
+/** El Ecuador continental, de Loja a Carchi. */
+export const COUNTRY: [[number, number], [number, number]] = [[-5.02, -81.1], [1.48, -75.2]];
 /** Nivel de calle: se leen los nombres y se ve la cuadra. */
 export const STREET_ZOOM = 16;
-export const LINE = { closed: '#c4161c', trouble: '#7a4b00', center: '#0a4a9e' };
+export const LINE = { closed: '#c4161c', trouble: '#c26700', center: '#0a4a9e' };
 const MERGE_PX = 40;
 
 export const stretchOf = (p: MapPoint) => (p.stretch ? ROAD_STRETCHES[p.stretch] : undefined);
@@ -26,6 +38,14 @@ function toPixels(p: Point, zoom: number) {
   const size = 256 * 2 ** zoom;
   const sin = Math.sin((p.lat * Math.PI) / 180);
   return { x: ((p.lng + 180) / 360) * size, y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * size };
+}
+
+/** Lo que dice un grupo al pasar el puntero o al lector de pantalla: cuántos son y cuáles. */
+export function groupTitle(members: Pick<MapPoint, 'title'>[]): string {
+  const names = members.map((m) => m.title);
+  const shown = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} más`] : names;
+  const list = shown.length > 1 ? `${shown.slice(0, -1).join(', ')} y ${shown.at(-1)}` : shown[0];
+  return `${members.length} lugares: ${list}. Toca para acercar.`;
 }
 
 /** Junta los puntos que se taparían entre sí a este nivel de acercamiento. El elegido siempre va solo. */

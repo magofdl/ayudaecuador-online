@@ -5,6 +5,7 @@ Si no usas Easypanel, puedes desplegar la misma pila con los archivos de la raí
 - `Dockerfile`: imagen multi-etapa Node 22 Alpine, usuario no root `node`, empaqueta `server.ts` a `dist/server.mjs` y verifica `/api/v1/health`. Crea `/var/lib/ayudaecuador/data` para la persistencia local.
 - `docker-compose.yml`: levanta `backend` (3000) con volumen `ayudaecuador_data` en `/var/lib/ayudaecuador/data`, `instatic` (3001) con volumen `/app/storage` y perfil opcional `proxy` con Caddy HTTPS automático.
 - `Caddyfile.example` — configuración base de proxy inverso.
+- El servidor ya comprime la web y las listas públicas (`server/fastDelivery.ts`), así que llegan ligeras aunque el proxy no comprima.
 
 ## Comprobar la imagen local
 
@@ -26,6 +27,14 @@ Con proxy TLS automático:
 docker compose --profile proxy up -d --build
 ```
 
+## Puertos cerrados a la red
+
+Con `BIND_ADDRESS=127.0.0.1` en `.env`, los puertos 3000 y 3001 solo responden dentro del servidor. Así nadie entra por `http://IP:3000`, sin HTTPS y sin pasar por el proxy. Docker abre sus puertos aunque el cortafuegos (`ufw`) los tenga cerrados, por eso conviene fijarlo aquí.
+
+- Úsalo si Caddy o Nginx están en el mismo equipo. `.env.example` ya lo trae.
+- Déjalo vacío si el proxy está en otro equipo, o si entras por IP y puerto.
+- **Si tu servidor ya funcionaba**, nada cambia hasta que agregues la línea. Después corre `docker compose up -d` y comprueba que la web abra por su dominio.
+
 ## Salud y datos abiertos
 
 - `GET /api/v1/health` (usado por `HEALTHCHECK` de Docker).
@@ -34,7 +43,7 @@ docker compose --profile proxy up -d --build
 
 ## Persistencia y respaldos
 
-La app guarda donaciones, reportes ciudadanos, emergencias, vías, verificaciones, enlaces cortos, fuentes, voluntarios, gobernanza, mensajería, operaciones federadas, ontología, fuentes RSS y Fase 2 en snapshots JSON dentro de `PERSISTENCE_DIR`. En Docker Compose la ruta es `/var/lib/ayudaecuador/data` y está montada en el volumen `ayudaecuador_data`.
+La app guarda donaciones, reportes ciudadanos, emergencias, vías, verificaciones, enlaces cortos, fuentes, voluntarios, gobernanza, mensajería, operaciones federadas, ontología, fuentes RSS, apps y claves de Paquidermus y Fase 2 en snapshots JSON dentro de `PERSISTENCE_DIR`. En Docker Compose la ruta es `/var/lib/ayudaecuador/data` y está montada en el volumen `ayudaecuador_data`.
 
 - No uses `docker compose down -v` en producción: borra el volumen y con él los datos.
 - Las fotos y los pedidos de ayuda van aparte, en `UPLOADS_DIR` (volumen `private_uploads`). Respalda las dos carpetas con regularidad:

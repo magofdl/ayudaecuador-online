@@ -7,7 +7,10 @@ import { GoogleGenAI } from '@google/genai';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
+import { compressPublicContent, serveWebFiles } from './server/fastDelivery.ts';
+import { robotsTxt, sitemapXml } from './server/seo.ts';
 import { tipRoutes } from './server/reunificationTips.ts';
+import { withoutMetadata } from './server/photoMetadata.ts';
 import {
   addRssSource,
   loadRssSources,
@@ -48,6 +51,7 @@ import {
   exportSourcesLnd,
   getSourceByCodeOrId,
   listSources,
+  redactSensitiveData,
   reviewSourceRecord,
   type SourceOriginKind,
   type TrustTier,
@@ -72,6 +76,8 @@ import {
   issueCapabilityToken,
   listIssuedSummaries,
   listRevocations,
+  publicRevocation,
+  publicSummary,
   revokeCapability,
   verifyCapabilityToken,
   type UcanAbility,
@@ -104,9 +110,11 @@ import { SEAL_DELAY_MS, sealPersisted } from './server/persistence.ts';
 import { privateFiles } from './server/privateFiles.ts';
 import { adminRightsRouter, publicRightsRouter, RIGHTS_DAYS } from './server/rightsRequests.ts';
 import { RIGHTS } from './src/types/rightsRequests.ts';
-import { createQuickReportsRouter } from './server/quickReports.ts';
+import { createQuickReportStatusRouter, createQuickReportsRouter } from './server/quickReports.ts';
+import { createRelayRouter } from './server/relay.ts';
 
-import { oneLine } from './server/plainText.ts';
+import { asNumber, asText, oneLine } from './server/plainText.ts';
+import { catchAsyncErrors, finalErrorHandler } from './server/requestErrors.ts';
 import { createCentersRouter, isNeedCategory, OTHER_CENTER } from './server/centersRouter.ts';
 import { CENTER_ENTITY_TYPES, centersOf, publicCenters as PUBLIC_ALL_CENTERS, rebuildCenters, sectorOf, worksAtCenter } from './server/centersStore.ts';
 import {
@@ -151,6 +159,7 @@ import {
   isValidAvailability,
   isValidWorkerKind,
   listPublicActivities,
+  toPublicActivity,
   listPublicVolunteers,
   listWorkerTasks,
   logVolunteerActivity,
@@ -283,9 +292,12 @@ import {
   createVerifiedIdentitySession,
   flagOrBlockThread,
   listThreadsForActor,
+  looksLikeStaff,
   resolveSessionFromAuthHeader,
 } from './server/messagingStore.ts';
 import { confirmDonationByQr } from './server/donationsStore.ts';
+import { createInamhiSource, readCantons } from './server/inamhiAlerts.ts';
+import { createRainSource, readCantonPoints } from './server/rainForecast.ts';
 import {
   listVisitorCases,
   addAudit,
@@ -314,41 +326,43 @@ import {
   availablePet, petAiEnabled, petSignals, reviewedPetImage, signalList,
 } from './server/reunificationPetAi.ts';
 
+import { analyticsCsp } from './src/lib/analyticsId.ts';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const LOPDP_HMAC_KEY =
   process.env.LOPDP_HMAC_KEY?.trim() || crypto.randomBytes(32).toString('hex');
 
+catchAsyncErrors();
 const app = express();
 app.disable('x-powered-by');
 // Solo se cree la IP que reenvía un proxy de la red privada (Caddy, Docker). Si alguien llega directo,
 // no puede inventar X-Forwarded-For para saltarse los límites. TRUST_PROXY permite sumar otros rangos.
 app.set('trust proxy', process.env.TRUST_PROXY?.trim() || 'loopback, linklocal, uniquelocal');
 
-// Defensive HTTP security headers (Cilo preview + Google Maps Platform compatible)
+// Defensive HTTP security headers
 app.use((req: Request, res: Response, next: NextFunction) => {
   const isProd = process.env.NODE_ENV === 'production';
-  const scriptSrc = isProd
-    ? "'self' 'unsafe-inline' https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com"
-    : "'self' 'unsafe-inline' 'unsafe-eval' https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com";
-  const connectSrc = isProd
-    ? "'self' https://maps.googleapis.com https://routes.googleapis.com https://places.googleapis.com https://*.googleapis.com https://*.gstatic.com https://*.google.com"
-    : "'self' ws: wss: https://maps.googleapis.com https://routes.googleapis.com https://places.googleapis.com https://*.googleapis.com https://*.gstatic.com https://*.google.com";
+  // Solo en desarrollo: Vite inserta scripts en la página para recargar los cambios.
+  const scriptSrc = isProd ? "'self'" : "'self' 'unsafe-inline' 'unsafe-eval'";
+  const connectSrc = isProd ? "'self'" : "'self' ws: wss:";
+  const analytics = analyticsCsp();
 
   res.setHeader(
     'Content-Security-Policy',
     [
       "default-src 'self'",
-      `script-src ${scriptSrc}`,
+      `script-src ${scriptSrc}${analytics.script}`,
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "img-src 'self' data: blob: https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com https://*.gstatic.com https://*.google.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org",
+      `img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org${analytics.img}`,
       "font-src 'self' data: https://fonts.gstatic.com",
       "worker-src 'self' blob:",
-      `connect-src ${connectSrc}`,
+      `connect-src ${connectSrc}${analytics.connect}`,
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",
+      "frame-ancestors 'self'",
     ].join('; ')
   );
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -373,6 +387,17 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+app.use('/api/v1/quick-reports/status', createQuickReportStatusRouter(createRateLimiter('quick_report_status', 30, 60_000)));
+app.use(compressPublicContent());
+
+app.get('/robots.txt', (_req, res) => {
+  res.type('text/plain').send(robotsTxt());
+});
+
+app.get('/sitemap.xml', (_req, res) => {
+  res.type('application/xml').send(sitemapXml());
+});
+
 app.use('/api/v2/reunification/tips', express.json({ limit: '2kb' }));
 
 // Allow larger JSON payloads strictly for Phase 2 photos and journalist verification attachments
@@ -380,6 +405,7 @@ app.use('/api/v2/reunification', express.json({ limit: '4mb' }));
 app.use('/api/v1/factcheck', express.json({ limit: '6mb' }));
 app.use('/api/v1/quick-reports', express.json({ limit: '6mb' }));
 app.use('/api/v1/muro', express.json({ limit: '6mb' }));
+app.use('/api/v1/relevo', express.json({ limit: '8kb' }));
 app.use(express.json({ limit: '256kb' }));
 
 // Handle malformed JSON payloads cleanly without leaking stack traces
@@ -472,6 +498,8 @@ app.use('/api/auth', createRateLimiter('sso', 60, 60_000), createSsoRouter());
 app.use('/api', createCentersRouter());
 app.use('/api/v1/muro', createWallRouter(createRateLimiter('muro', 10, 60_000)));
 app.use('/api/v1/quick-reports', createQuickReportsRouter(createRateLimiter('quick_reports', 20, 60_000)));
+// Pedidos cifrados que trae otra persona desde una zona sin señal
+app.use('/api/v1/relevo', createRelayRouter(createRateLimiter('relevo', 40, 60_000)));
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -816,6 +844,30 @@ app.get('/api/v1/openapi.json', (req, res) => {
           responses: { '200': { description: 'Lista de centros verificados' } },
         },
       },
+      '/api/public/inamhi': {
+        get: {
+          summary: 'Alertas vigentes del INAMHI con su zona, su severidad y su vencimiento',
+          description: 'Sale del canal público del INAMHI (CAP 1.2), que se lee como mucho cada 10 minutos. `checked_at` es la última lectura completa; `null` si todavía no hubo.',
+          security: [],
+          responses: { '200': { description: 'Lista de avisos vigentes. Puede venir vacía.' } },
+        },
+      },
+      '/api/public/rain-forecast': {
+        get: {
+          summary: 'Lluvia prevista para hoy y mañana en cada cantón. Es un pronóstico, no una alerta oficial',
+          description: 'Datos de Open-Meteo (modelo ECMWF, CC BY 4.0), leídos como mucho cada 3 horas y clasificados con la tabla de lluvia diaria del INAMHI. `mm` son milímetros en el día. `parts` reparte el día en madrugada, mañana, tarde y noche, de 6 en 6 horas, o es `null` si no vino completo. `level` es `medio`, `alto`, `muy_alto` o `null`; `null` es por debajo de medio y no significa que no haya peligro. `days` viene vacío si no hay un dato vigente y completo. No se debe mostrar después de `valid_until`.',
+          security: [],
+          responses: { '200': { description: 'Hoy y mañana con sus cantones. Puede venir vacío.' } },
+        },
+      },
+      '/api/public/centers/help': {
+        get: {
+          summary: 'Lugares donde la gente puede ir a recibir agua, comida, salud o techo',
+          description: 'Solo lo que el centro o el equipo confirmó y sigue vigente (`expires_at`). Es distinto de `accepted_types`, que es lo que un centro recibe como donación.',
+          security: [],
+          responses: { '200': { description: 'Lista de lugares vigentes. Puede venir vacía.' } },
+        },
+      },
       '/api/v1/public/centers.geojson': {
         get: {
           summary: 'Feed GeoJSON RFC 7946 de centros verificados para QGIS / ArcGIS / Google My Maps',
@@ -1158,7 +1210,8 @@ app.post('/api/public/validate-ecuador-id', async (req, res) => {
             sri_mcp_connected: true,
             local_validation: local,
             sri_status: sriData.estado ?? sriData.status ?? null,
-            taxpayer_name: sriData.razon_social ?? sriData.name ?? null,
+            // El nombre de una persona a partir de su cédula solo lo ve el equipo
+            taxpayer_name: hasRole(req, CENTER_TEAM) ? sriData.razon_social ?? sriData.name ?? null : null,
           });
           return;
         }
@@ -1795,9 +1848,20 @@ app.get('/api/v1/short-links', (req, res) => {
       ? rawKind
       : undefined;
   const origin = resolvePublicOrigin(req);
+  const team = hasRole(req, CENTER_TEAM);
+  // El nombre del enlace cuenta de qué trata: lo que falta revisar solo lo ve el equipo
+  const reviewed = (link: ReturnType<typeof listShortLinks>[number]) => {
+    if (link.kind === 'center') return true;
+    if (link.kind === 'donation_lot') {
+      const lot = getPublicDonationLot(link.target_key);
+      return Boolean(lot && lot.status !== 'comprometido');
+    }
+    const status = getSourceByCodeOrId(link.target_key)?.verification_status;
+    return status === 'verificada' || status === 'revocada';
+  };
   res.json({
     origin,
-    links: listShortLinks(kind).map((l) => ({
+    links: listShortLinks(kind).filter((l) => team || reviewed(l)).map((l) => ({
       ...l,
       internal_url: `${origin}/r/${l.code}`,
       canonical_url: `${origin}${l.canonical_path}`,
@@ -2011,7 +2075,11 @@ app.get('/api/integrations/redir/center-qr/:slug', async (req, res) => {
   }
 
   const center = PUBLIC_ALL_CENTERS.find((c) => c.slug === rawSlug);
-  const centerName = center?.name || rawSlug;
+  if (!center) {
+    res.status(404).json({ error: 'Centro no encontrado.' });
+    return;
+  }
+  const centerName = center.name;
   const origin = resolvePublicOrigin(req);
   const canonicalPath = `/#centro-${encodeURIComponent(rawSlug)}`;
   const targetUrl = `${origin}${canonicalPath}`;
@@ -2349,7 +2417,7 @@ app.post('/api/integrations/paquidermus/search', async (req, res) => {
   const cfg = resolvePaquidermusConfig();
   const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 240) : '';
   const mode = req.body?.mode === 'context' || req.body?.mode === 'recall' ? req.body.mode : 'search';
-  const rawLimit = Number(req.body?.limit);
+  const rawLimit = asNumber(req.body?.limit);
   const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(20, Math.floor(rawLimit))) : 8;
 
   if (query.length < 2) {
@@ -2457,7 +2525,7 @@ const VALID_EMERGENCY_IDS = new Set<EmergencyTypeId>([
 
 app.post('/api/v1/donations/match', async (req, res) => {
   const category = req.body?.category ? normalizeCategory(req.body.category) : '';
-  if (category && category !== String(req.body.category).trim().toLowerCase()) {
+  if (category && category !== asText(req.body.category).trim().toLowerCase()) {
     res.status(422).json({ error: 'Categoría de donación no reconocida.' });
     return;
   }
@@ -2466,7 +2534,7 @@ app.post('/api/v1/donations/match', async (req, res) => {
   const emergencyType = VALID_EMERGENCY_IDS.has(rawEm as EmergencyTypeId)
     ? (rawEm as EmergencyTypeId)
     : '';
-  const rawLimit = Number(req.body?.limit);
+  const rawLimit = asNumber(req.body?.limit);
   const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(20, Math.floor(rawLimit))) : 8;
 
   const balances = await readDonationBalances(PUBLIC_ALL_CENTERS, category);
@@ -2767,7 +2835,17 @@ app.get('/api/v1/donations/:folio/qr', async (req, res) => {
       short_code: shortLink.code,
       source,
       phase2_excluded: true,
-      donation: lot,
+      // Sin confirmar, el folio se puede adivinar: sale lo que va en la etiqueta, no lo que escribió quien dona
+      donation: lot.status !== 'comprometido' || worksAtCenter(resolveActor(req), lot.target_center_slug)
+        ? lot
+        : {
+            folio: lot.folio,
+            status: lot.status,
+            category: lot.category,
+            quantity: lot.quantity,
+            target_center_name: lot.target_center_name,
+            target_province: lot.target_province,
+          },
       qr_svg: qrSvg,
       barcode_svg: barcodeSvg,
     });
@@ -2882,6 +2960,12 @@ const EDITORIAL_ROLES = new Set(['super_admin', 'official_media']);
 const ALLOWED_DOC_MIMES = new Set(['application/pdf', 'text/plain']);
 const ALLOWED_IMG_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024; // 3 MB binary cap
+const NOT_STORED = {
+  full: 'Hay demasiados envíos esperando revisión, así que este no se guardó. Vuelve a intentarlo más tarde.',
+  photos_full: 'Hay demasiadas fotos esperando revisión. Vuelve a enviarlo sin la foto.',
+  images_full: 'Hay demasiadas imágenes esperando revisión. Vuelve a enviarlo sin la imagen.',
+  not_saved: 'No se pudo guardar, así que no se recibió. Vuelve a intentarlo.',
+};
 
 function parseVerifiedAttachment(rawDataUrl: unknown): {
   valid: boolean;
@@ -2909,7 +2993,10 @@ function parseVerifiedAttachment(rawDataUrl: unknown): {
   if (sizeBytes > MAX_ATTACHMENT_BYTES) {
     return { valid: false, error: 'El archivo supera el límite permitido de 3 MB.' };
   }
-  return { valid: true, mime, base64, sizeBytes, isImage };
+  if (!isImage) return { valid: true, mime, base64, sizeBytes, isImage };
+  const clean = withoutMetadata(Buffer.from(base64, 'base64'), mime);
+  if (!clean) return { valid: false, error: 'La imagen está dañada o no es del tipo que indica. Prueba con otra.' };
+  return { valid: true, mime, base64: clean.toString('base64'), sizeBytes: clean.length, isImage };
 }
 
 app.get('/api/v1/emergencies', (req, res) => {
@@ -2938,7 +3025,7 @@ app.post('/api/v1/emergencies', async (req, res) => {
   const category = body.category;
   const alertLevel = body.alert_level;
   const provinces = Array.isArray(body.provinces)
-    ? body.provinces.map((p: unknown) => String(p).trim()).filter(Boolean).slice(0, 24)
+    ? body.provinces.map((p: unknown) => asText(p).trim()).filter(Boolean).slice(0, 24)
     : [];
   const cantons = typeof body.cantons === 'string' ? body.cantons.trim().slice(0, 200) : '';
   const issuingOrg = typeof body.issuing_org === 'string' ? body.issuing_org.trim() : '';
@@ -3166,6 +3253,22 @@ app.post('/api/v1/factcheck/analyze', async (req, res) => {
   }
 });
 
+/** El análisis vuelve desde el navegador: solo se guardan sus campos conocidos, y cortos. */
+function readAiAnalysis(raw: unknown): FactCheckAiAnalysis | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Record<string, unknown>;
+  const list = (value: unknown) =>
+    Array.isArray(value) ? value.slice(0, 12).map((v) => asText(v).trim().slice(0, 400)).filter(Boolean) : [];
+  return {
+    risk_signal: data.risk_signal === 'bajo' || data.risk_signal === 'alto' ? data.risk_signal : 'medio',
+    observed_cues: list(data.observed_cues),
+    recommended_verdict: isValidVerdict(data.recommended_verdict) ? data.recommended_verdict : 'en_revision',
+    verification_questions: list(data.verification_questions),
+    summary: asText(data.summary).trim().slice(0, 1500),
+    latency_ms: Math.max(0, asNumber(data.latency_ms) || 0),
+  };
+}
+
 app.post('/api/v1/factcheck', async (req, res) => {
   const body = req.body ?? {};
   const headline = typeof body.headline === 'string' ? body.headline.trim() : '';
@@ -3240,7 +3343,7 @@ app.post('/api/v1/factcheck', async (req, res) => {
 
   const canPublish = EDITORIAL_ROLES.has(actorRole);
   const aiAnalysis: FactCheckAiAnalysis | null =
-    body.ai_analysis && typeof body.ai_analysis === 'object' ? (body.ai_analysis as FactCheckAiAnalysis) : null;
+    readAiAnalysis(body.ai_analysis);
 
   const created = createFactCheck({
     headline,
@@ -3252,7 +3355,7 @@ app.post('/api/v1/factcheck', async (req, res) => {
     file_mime: attachment.mime || null,
     file_size_bytes: attachment.sizeBytes || null,
     content_sha256: contentSha256,
-    image_preview_data_url: attachment.isImage ? String(body.attachment_data_url).trim() : null,
+    image_preview_data_url: attachment.isImage ? `data:${attachment.mime};base64,${attachment.base64}` : null,
     province,
     emergency_id: emergencyId,
     verdict,
@@ -3263,6 +3366,10 @@ app.post('/api/v1/factcheck', async (req, res) => {
     can_publish_directly: canPublish,
     actor_role: actorRole,
   });
+  if (typeof created === 'string') {
+    res.status(503).json({ error: NOT_STORED[created] });
+    return;
+  }
 
   res.status(201).json({
     item: created,
@@ -3579,13 +3686,17 @@ app.get('/api/v1/community/ideas', (req, res) => {
   res.json({ count: ideas.length, ideas });
 });
 
-app.post('/api/v1/community/ideas', (req, res) => {
+app.post('/api/v1/community/ideas', createRateLimiter('community_ideas', 10, 60_000), (req, res) => {
   const result = createCommunityIdea({
     title: String(req.body?.title || ''),
     summary: String(req.body?.summary || ''),
     category: String(req.body?.category || ''),
     author_label: typeof req.body?.author_label === 'string' ? req.body.author_label : undefined,
   });
+  if (result === 'not_saved') {
+    res.status(503).json({ error: 'No se pudo guardar tu propuesta. Vuelve a intentarlo.' });
+    return;
+  }
   if ('error' in result) {
     res.status(422).json(result);
     return;
@@ -3603,8 +3714,12 @@ app.post('/api/v1/community/ideas', (req, res) => {
   res.status(201).json({ idea: result });
 });
 
-app.post('/api/v1/community/ideas/:id/vote', (req, res) => {
+app.post('/api/v1/community/ideas/:id/vote', createRateLimiter('community_votes', 30, 60_000), (req, res) => {
   const vote = voteCommunityIdea(req.params.id, req.ip ?? '', req.get('user-agent') ?? '');
+  if (vote === 'not_saved') {
+    res.status(503).json({ error: 'No se pudo guardar tu apoyo. Vuelve a intentarlo.' });
+    return;
+  }
   if (!vote) {
     res.status(404).json({ error: 'Propuesta no encontrada o descartada.' });
     return;
@@ -3617,11 +3732,6 @@ app.post('/api/v1/community/ideas/:id/vote', (req, res) => {
 });
 
 // Outbound RSS 2.0 public feeds (strictly zero PII, never Phase 2)
-function getPublicOrigin(req: Request): string {
-  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'https';
-  const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim() || req.get('host') || 'app.ayudaecuador.online';
-  return `${proto}://${host}`;
-}
 
 function buildEmergencyRssItems(origin: string): OutboundRssItem[] {
   return getActiveValidatedEmergencies().map((em) => ({
@@ -3667,7 +3777,7 @@ function buildNeedsRssItems(origin: string): OutboundRssItem[] {
 }
 
 app.get('/api/v1/feeds/emergencies.rss', (req, res) => {
-  const origin = getPublicOrigin(req);
+  const origin = resolvePublicOrigin(req);
   res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=60');
   res.send(
@@ -3682,7 +3792,7 @@ app.get('/api/v1/feeds/emergencies.rss', (req, res) => {
 });
 
 app.get('/api/v1/feeds/factcheck.rss', (req, res) => {
-  const origin = getPublicOrigin(req);
+  const origin = resolvePublicOrigin(req);
   res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=60');
   res.send(
@@ -3697,7 +3807,7 @@ app.get('/api/v1/feeds/factcheck.rss', (req, res) => {
 });
 
 app.get('/api/v1/feeds/needs.rss', (req, res) => {
-  const origin = getPublicOrigin(req);
+  const origin = resolvePublicOrigin(req);
   res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=60');
   res.send(
@@ -3712,7 +3822,7 @@ app.get('/api/v1/feeds/needs.rss', (req, res) => {
 });
 
 app.get('/api/v1/feeds/all.rss', (req, res) => {
-  const origin = getPublicOrigin(req);
+  const origin = resolvePublicOrigin(req);
   const combined = [
     ...buildEmergencyRssItems(origin),
     ...buildFactCheckRssItems(origin),
@@ -3733,7 +3843,7 @@ app.get('/api/v1/feeds/all.rss', (req, res) => {
 
 // Machine-readable Offline Sync & Integration Manifest
 app.get('/api/v1/sync/manifest.json', (req, res) => {
-  const origin = getPublicOrigin(req);
+  const origin = resolvePublicOrigin(req);
   res.json({
     platform: 'ayudaecuador.online',
     version: '2026.2',
@@ -3802,7 +3912,7 @@ app.post('/api/v1/volunteers', (req, res) => {
   const fullName = typeof body.full_name === 'string' ? body.full_name.trim() : '';
   const province = typeof body.province === 'string' ? body.province.trim() : '';
   const canton = typeof body.canton === 'string' ? body.canton.trim() : '';
-  const skills = Array.isArray(body.skills) ? body.skills.map(String) : [];
+  const skills = Array.isArray(body.skills) ? body.skills.map(asText) : [];
   const availability = isValidAvailability(body.availability) ? body.availability : 'inmediata';
   const organization = typeof body.organization === 'string' ? body.organization.trim() : 'Independiente';
   const privateContact = typeof body.private_contact === 'string' ? body.private_contact.trim() : '';
@@ -3880,7 +3990,7 @@ app.get('/api/v1/volunteers/activities', (req, res) => {
   res.json({
     count: activities.length,
     summary: getVolunteerSummaryStats(),
-    activities,
+    activities: activities.map((a) => toPublicActivity(a, true)),
   });
 });
 
@@ -3930,7 +4040,7 @@ app.post('/api/v1/volunteers/activities', (req, res) => {
   });
 
   res.status(deduplicated ? 200 : 201).json({
-    activity,
+    activity: toPublicActivity(activity, !deduplicated || hasRole(req, CENTER_TEAM)),
     deduplicated,
     message: deduplicated
       ? `Actividad ya sincronizada (${activity.folio}).`
@@ -3946,20 +4056,21 @@ app.get('/api/v1/volunteers/activities/:folio/receipt', (req, res) => {
     res.status(404).json({ error: 'Folio o actividad no encontrada.' });
     return;
   }
-  // El folio se puede adivinar: el texto sin revisar no sale por aquí tampoco
-  if (receipt.activity.status !== 'verificado' && !hasRole(req, CENTER_TEAM)) {
-    res.json({ ...receipt, activity: { ...receipt.activity, summary: '', volunteer_display_name: 'Por validar', verified_note: null } });
-    return;
-  }
-  res.json(receipt);
+  res.json({ ...receipt, activity: toPublicActivity(receipt.activity, hasRole(req, CENTER_TEAM)) });
 });
 
 app.get('/api/v1/volunteers/chain/verify', (_req, res) => {
   res.json(verifyActivityChain());
 });
 
-app.get('/api/v1/volunteers/worker-tasks', (_req, res) => {
-  const tasks = listWorkerTasks();
+app.get('/api/v1/volunteers/worker-tasks', (req, res) => {
+  const team = hasRole(req, CENTER_TEAM);
+  const tasks = listWorkerTasks().map((task) => team ? task : {
+    ...task,
+    title: 'Fuente por contrastar',
+    description: 'Entra con tu cuenta del equipo para ver de qué trata.',
+    claimed_by_code: null,
+  });
   res.json({
     count: tasks.length,
     human_gate_required: true,
@@ -4034,6 +4145,7 @@ app.post('/api/v1/volunteers/worker-tasks/:taskId/submit', (req, res) => {
 
   res.status(submitted.deduplicated ? 200 : 201).json({
     ...submitted,
+    activity: toPublicActivity(submitted.activity, true),
     message: `Resultado registrado con recibo sellado ${submitted.activity.folio} (#${submitted.activity.chain_index}). Pasa a revisión humana.`,
   });
 });
@@ -4054,10 +4166,22 @@ app.patch('/api/v1/volunteers/activities/:id/verify', (req, res) => {
     res.status(404).json({ error: 'Actividad no encontrada.' });
     return;
   }
-  res.json({ activity: updated });
+  res.json({ activity: toPublicActivity(updated, true) });
 });
 
 // Pure TypeScript fast HTML/text extractor (zero-browser, SSRF-guarded, auto-redacts PII)
+/** Lee solo el comienzo: una página enorme no debe llenar la memoria. */
+async function readBounded(upstream: globalThis.Response, maxBytes: number): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of upstream.body ?? []) {
+    chunks.push(chunk);
+    size += chunk.length;
+    if (size >= maxBytes) break;
+  }
+  return Buffer.concat(chunks).subarray(0, maxBytes).toString('utf8');
+}
+
 app.post('/api/v1/extract/clean', async (req, res) => {
   const rawContent = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
   const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
@@ -4098,8 +4222,7 @@ app.post('/api/v1/extract/clean', async (req, res) => {
         res.status(415).json({ error: 'Solo se admiten páginas HTML o texto plano.' });
         return;
       }
-      const text = await upstream.text();
-      sourceToExtract = text.slice(0, 120_000);
+      sourceToExtract = (await readBounded(upstream, 1_000_000)).slice(0, 120_000);
       fetchedUrl = rawUrl;
     } catch {
       res.status(502).json({
@@ -4177,7 +4300,8 @@ app.get('/api/v1/public/feeds-manifest.json', (req, res) => {
 
 // Safe official proxy to Datos Abiertos Ecuador CKAN API (never fabricates datasets)
 app.get('/api/v1/datos-abiertos/search', async (req, res) => {
-  const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : 'emergencia';
+  // Al recortar, un emoji puede quedar por la mitad y ya no se puede poner en una dirección
+  const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120).replace(/[\uD800-\uDFFF]/gu, '') : 'emergencia';
   const q = rawQuery || 'emergencia';
   const officialPortalUrl = `https://www.datosabiertos.gob.ec/dataset/?q=${encodeURIComponent(q)}`;
   const ckanUrl = `https://www.datosabiertos.gob.ec/api/3/action/package_search?q=${encodeURIComponent(q)}&rows=8`;
@@ -4566,7 +4690,7 @@ app.post('/api/v1/infrastructure', (req, res) => {
     });
   }
 
-  res.status(deduplicated ? 200 : 201).json({ report, deduplicated });
+  res.status(deduplicated ? 200 : 201).json({ report: { ...report, idempotency_key: null }, deduplicated });
 });
 
 app.patch('/api/v1/infrastructure/:id', (req, res) => {
@@ -4618,6 +4742,11 @@ app.post('/api/v1/identity/session', createRateLimiter('identity_session', 20, 6
     res.status(422).json({
       error: 'Para escribir a una entidad debes identificarte con tu nombre y cédula/RUC (se almacena solo su hash cifrado).',
     });
+    return;
+  }
+
+  if (looksLikeStaff(fullName, organization)) {
+    res.status(422).json({ error: 'Escribe tu nombre y tu organización reales. No uses nombres del equipo de la plataforma.' });
     return;
   }
 
@@ -4717,7 +4846,7 @@ app.post('/api/v1/messages/threads/:id/reply', (req, res) => {
   }
 
   const result = appendMessageToThread({
-    thread_id: req.params.id,
+    thread_id: target?.id ?? req.params.id,
     session,
     moderator_role: isModerator ? actorRole : null,
     body: bodyText,
@@ -4760,7 +4889,7 @@ app.patch('/api/v1/messages/threads/:id/flag', (req, res) => {
     return;
   }
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : 'Posible uso indebido / fraude';
-  const updated = visible && flagOrBlockThread({ thread_id: req.params.id, status: nextStatus, reason });
+  const updated = visible && flagOrBlockThread({ thread_id: visible.id, status: nextStatus, reason });
   if (!updated) {
     res.status(404).json({ error: 'Conversación no encontrada.' });
     return;
@@ -5007,7 +5136,7 @@ app.post('/api/v2/reunification/cases', (req, res) => {
       res.status(422).json({ error: check.reason || 'Imagen adjunta inválida.' });
       return;
     }
-    safePhotoDataUrl = body.photo_data_url.trim();
+    safePhotoDataUrl = `data:${check.mime_type};base64,${check.base64}`;
     safePhotoMime = check.mime_type || null;
     safePhotoBase64 = check.base64 || null;
   }
@@ -5044,6 +5173,10 @@ app.post('/api/v2/reunification/cases', (req, res) => {
         : 'blurred_pending',
     guardian_authorization: guardianAuthorization,
   });
+  if (typeof created === 'string') {
+    res.status(503).json({ error: NOT_STORED[created] });
+    return;
+  }
 
   res.status(201).json({
     case: { id: created.id, case_code: created.case_code, status: created.status },
@@ -5186,6 +5319,10 @@ app.post('/api/v2/reunification/cases/:id/claims', createRateLimiter('phase2_cla
     claimant_ip_hmac: ipHmac,
     in_person_id_agreed: inPersonIdAgreed,
   });
+  if (typeof created === 'string') {
+    res.status(503).json({ error: NOT_STORED[created] });
+    return;
+  }
 
   res.status(201).json({
     claim: created,
@@ -5633,6 +5770,10 @@ app.post('/api/v1/paquidermus/apps', (req, res) => {
     notes: typeof req.body?.notes === 'string' ? req.body.notes : '',
     created_by_role: actorRole,
   });
+  if (created === 'not_saved') {
+    res.status(503).json({ error: 'No se pudo guardar la app, así que no se creó. Vuelve a intentarlo.' });
+    return;
+  }
 
   res.status(201).json({
     ...created,
@@ -5651,6 +5792,10 @@ app.post('/api/v1/paquidermus/apps/:id/rotate', (req, res) => {
   const rotated = rotatePaquidermusAppToken(req.params.id);
   if (!rotated) {
     res.status(404).json({ error: 'App no encontrada.' });
+    return;
+  }
+  if (rotated === 'not_saved') {
+    res.status(503).json({ error: 'No se pudo guardar la clave nueva. La anterior sigue igual. Vuelve a intentarlo.' });
     return;
   }
   res.json({
@@ -5672,7 +5817,13 @@ app.post('/api/v1/paquidermus/apps/:id/revoke', (req, res) => {
     res.status(404).json({ error: 'App no encontrada.' });
     return;
   }
-  res.json({ app: revoked });
+  if (!revoked.saved) {
+    res.status(503).json({
+      error: 'La app ya no tiene acceso, pero no se pudo guardar el cambio. Quítale el acceso otra vez para que se mantenga al reiniciar.',
+    });
+    return;
+  }
+  res.json({ app: revoked.app });
 });
 
 app.post('/api/v1/paquidermus/verify-token', (req, res) => {
@@ -5710,7 +5861,7 @@ app.get('/api/v1/a2a/reports', (_req, res) => {
   res.json({ count: reports.length, reports });
 });
 
-app.post('/api/v1/a2a/reports', (req, res) => {
+app.post('/api/v1/a2a/reports', createRateLimiter('a2a_reports', 20, 60_000), (req, res) => {
   const body = req.body ?? {};
   const tokenApp = verifyPaquidermusBearerToken(req.headers.authorization);
   const category = typeof body.category === 'string' ? body.category.trim() : '';
@@ -5760,6 +5911,10 @@ app.post('/api/v1/a2a/reports', (req, res) => {
     verification_note: typeof body.verification_note === 'string' ? body.verification_note : null,
     authenticated_by_token: Boolean(tokenApp && tokenApp.scopes.includes('a2a:research')),
   });
+  if (record === 'not_saved') {
+    res.status(503).json({ error: 'No se pudo guardar el reporte, así que no se recibió. Vuelve a intentarlo.' });
+    return;
+  }
 
   res.status(201).json({
     report: record,
@@ -5944,6 +6099,94 @@ function validateFlyerDataUrl(raw: unknown): string | null {
   return trimmed;
 }
 
+function redactPublicContacts(value: string) {
+  return redactSensitiveData(value).sanitized
+    .replace(/\+\d(?:[\s().-]*\d){7,14}\b/g, '[TELÉFONO REDACTADO]')
+    .replace(/(?:\+?593[\s().-]*|\b0)(?:9(?:[\s().-]*\d){8}|[2-7](?:[\s().-]*\d){7})\b/g, '[TELÉFONO REDACTADO]')
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, '[CORREO OMITIDO]');
+}
+
+function publicListText(value: string | null): string | null {
+  if (!value) return value;
+  return redactPublicContacts(value.replace(/(?:https?:\/\/|(?:www\.)?wa\.me\/)\S+/gi, '[ENLACE OMITIDO]'));
+}
+
+const loadInamhi = createInamhiSource({ cantons: () => readCantons(path.join(process.cwd(), 'public/geo/cantones.geojson')) });
+/** Alertas vigentes del INAMHI con su zona. Sin conexión con el INAMHI responde la última lectura, o una lista vacía. */
+app.get('/api/public/inamhi', async (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60');
+  res.json(await loadInamhi());
+});
+
+const loadRain = createRainSource({ cantons: () => readCantonPoints(path.join(process.cwd(), 'public/geo/cantones.geojson')) });
+/** Lluvia prevista por cantón. Las visitas leen lo guardado: no generan consultas a Open-Meteo. */
+app.get('/api/public/rain-forecast', async (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60');
+  res.json(await loadRain());
+});
+
+const REOPENED_ROAD_MS = 48 * 3_600_000;
+app.get('/api/public/reviewed', (_req, res) => {
+  const { items } = listIntakeItems({ curation_state: 'aprobado', include_discarded: false });
+  const now = Date.now();
+  // Una vía que se reabrió interesa unos días; después ya es la vía de siempre.
+  const reopened = (i: (typeof items)[number]) => i.category === 'via' && i.operational_status === 'habilitada'
+    && i.verification_tier !== 'por_confirmar' && now - Date.parse(i.last_confirmed_at) < REOPENED_ROAD_MS;
+  // Una alerta que ya es emergencia sale en su propia lista. Si el equipo la cerró allí, no debe volver por aquí.
+  const emergencies = new Set(listEmergencies({ includeUnvalidated: true }).map((e) => e.id));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    generated_at: new Date().toISOString(),
+    items: items
+      .filter((i) =>
+        (i.category === 'alerta' && ['vigente', 'en_monitoreo', 'escalada'].includes(i.operational_status) && !emergencies.has(i.id.replace(/^in_/, 'emg_'))) ||
+        ((i.category === 'albergue' || i.category === 'acopio') && i.operational_status === 'activo') ||
+        (i.category === 'necesidad' && i.operational_status === 'abierta') ||
+        (i.category === 'via' && ['cerrada', 'cerrada_total', 'paso_parcial'].includes(i.operational_status)) ||
+        reopened(i)
+      )
+      .map((i) => {
+        // La nota que contó el cierre no prueba la reapertura: vale solo una fuente agregada al reabrirla.
+        const sources = reopened(i) ? i.sources.filter((s) => Date.parse(s.added_at) >= Date.parse(i.last_confirmed_at) - 600_000) : i.sources;
+        const source = sources.find(({ url }) => {
+          try {
+            const parsed = new URL(url);
+            if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) return false;
+            if (/(^|\.)(wa\.me|whatsapp\.com)\.?$/i.test(parsed.hostname)) return false;
+            const decoded = decodeURIComponent(url);
+            const query = [...parsed.searchParams.values()].join(' ');
+            return redactPublicContacts(decoded) === decoded && redactPublicContacts(query) === query;
+          } catch {
+            return false;
+          }
+        });
+        return {
+          id: i.id,
+          category: i.category,
+          operational_status: i.operational_status,
+          curation_state: 'aprobado',
+          title: publicListText(i.title),
+          summary: publicListText(i.summary),
+          city: publicListText(i.city),
+          province: publicListText(i.province),
+          address_or_ref: publicListText(i.address_or_ref),
+          latitude: i.latitude,
+          longitude: i.longitude,
+          items_or_capacity: publicListText(i.items_or_capacity),
+          verification_tier: i.verification_tier,
+          last_confirmed_at: i.last_confirmed_at,
+          ttl_hours: i.ttl_hours,
+          operating_hours: publicListText(i.operating_hours),
+          alternate_route: publicListText(i.alternate_route),
+          sources: source ? [{ url: source.url }] : [],
+          help_types: i.help_types ?? null,
+          // El número de la troncal, para dibujar la carretera de la vía en el mapa.
+          route_ref: i.route_ref ?? null,
+        };
+      }),
+  });
+});
+
 app.get('/api/v1/intake', (req, res) => {
   const flow = typeof req.query.flow === 'string' ? req.query.flow : undefined;
   // Lo que nadie ha revisado puede traer teléfonos y fotos: solo lo ve el equipo
@@ -5970,6 +6213,29 @@ app.get('/api/v1/intake', (req, res) => {
   });
 });
 
+type IntakeCoordinates =
+  | { provided: false }
+  | { provided: true; latitude: number | null; longitude: number | null }
+  | { error: string };
+
+function readIntakeCoordinates(rawLat: unknown, rawLng: unknown): IntakeCoordinates {
+  const missing = (value: unknown) => value === undefined || value === null || value === '';
+  if (missing(rawLat) && missing(rawLng)) {
+    // Ambos en null quitan el punto (edit_fields); si no vienen, no se toca.
+    if (rawLat === null && rawLng === null) return { provided: true, latitude: null, longitude: null };
+    return { provided: false };
+  }
+  if (missing(rawLat) || missing(rawLng)) {
+    return { error: 'Coordenadas inválidas: envía latitud y longitud dentro de Ecuador.' };
+  }
+  const latitude = typeof rawLat === 'number' ? rawLat : Number(rawLat);
+  const longitude = typeof rawLng === 'number' ? rawLng : Number(rawLng);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !(latitude > -5.2 && latitude < 1.8 && longitude > -92.3 && longitude < -75)) {
+    return { error: 'Coordenadas inválidas: envía latitud y longitud dentro de Ecuador.' };
+  }
+  return { provided: true, latitude, longitude };
+}
+
 app.post('/api/v1/intake', (req, res) => {
   const body = req.body ?? {};
   const rawInput = typeof body.raw_input === 'string' ? body.raw_input.trim() : '';
@@ -5990,6 +6256,12 @@ app.post('/api/v1/intake', (req, res) => {
       res.status(422).json({ error: `Enlace inválido: ${check.reason}` });
       return;
     }
+  }
+
+  const coords = readIntakeCoordinates(body.latitude, body.longitude);
+  if ('error' in coords) {
+    res.status(422).json({ error: coords.error });
+    return;
   }
 
   const idemHeader = req.get('Idempotency-Key') || (typeof body.idempotency_key === 'string' ? body.idempotency_key : '');
@@ -6018,6 +6290,7 @@ app.post('/api/v1/intake', (req, res) => {
     note_tweet: typeof body.note_tweet === 'string' ? body.note_tweet : null,
     idempotency_key: idemHeader || null,
     source_published_at: typeof body.source_published_at === 'string' ? body.source_published_at : null,
+    ...(coords.provided ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
   });
 
   res.status(created.deduplicated ? 200 : 201).json(created);
@@ -6047,8 +6320,8 @@ app.post('/api/v1/intake/:id/action', (req, res) => {
     return;
   }
 
-  const privilegedCuration = new Set(['approve', 'merge_into', 'discard', 'edit_fields', 'update_status', 'transition_state']);
-  if (privilegedCuration.has(action) && (!actor.authenticated || !INTAKE_CURATOR_ROLES.has(actorRole))) {
+  // Todas cambian lo publicado o devuelven el reporte completo, con su contacto
+  if (!actor.authenticated || !INTAKE_CURATOR_ROLES.has(actorRole)) {
     res.status(actor.authenticated ? 403 : 401).json({
       error: 'Se requiere credencial de curación válida para esta acción. El rol declarado por el cliente no autoriza.',
     });
@@ -6072,6 +6345,12 @@ app.post('/api/v1/intake/:id/action', (req, res) => {
       res.status(422).json({ error: `source_url inválido: ${check.reason}` });
       return;
     }
+  }
+
+  const coords = readIntakeCoordinates(body.latitude, body.longitude);
+  if ('error' in coords) {
+    res.status(422).json({ error: coords.error });
+    return;
   }
 
   const outcome = performIntakeAction(req.params.id, {
@@ -6100,9 +6379,10 @@ app.post('/api/v1/intake/:id/action', (req, res) => {
     source_label: typeof body.source_label === 'string' ? body.source_label : undefined,
     target_code: typeof body.target_code === 'string' ? body.target_code : undefined,
     note: typeof body.note === 'string' ? body.note : undefined,
+    ...(coords.provided ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
   });
 
-  if (outcome.error) {
+  if (outcome.error !== undefined) {
     res.status(outcome.requires_double_confirm ? 409 : 422).json({
       error: outcome.error,
       requires_double_confirm: Boolean(outcome.requires_double_confirm),
@@ -6111,6 +6391,16 @@ app.post('/api/v1/intake/:id/action', (req, res) => {
     return;
   }
 
+  appendAuditLog({
+    actor_role: actorRole,
+    actor_label: actorLabel(actor),
+    ip: req.ip,
+    user_agent: req.get('user-agent'),
+    action: `intake.${action}`,
+    target_type: 'intake',
+    target_id: outcome.item.code,
+    note: `Reporte: ${outcome.item.curation_state}, ${outcome.item.operational_status}.`,
+  });
   res.json(outcome);
 });
 
@@ -6153,7 +6443,12 @@ app.post('/api/v1/auth/logout', async (req, res) => {
 
 app.get('/api/v1/auth/me', (req, res) => {
   const actor = resolveActor(req);
-  res.json({ role: actor.role, authenticated: actor.authenticated, source: actor.source, name: actor.name ?? null, sso: ssoConfigured(), centers: centersOf(actor) });
+  // Solo lo sabe quien puede resolverlo o pedir que se resuelva
+  const unencrypted = !encryptionEnabled && process.env.NODE_ENV === 'production' && ['super_admin', 'coordinator'].includes(actor.role);
+  res.json({
+    role: actor.role, authenticated: actor.authenticated, source: actor.source, name: actor.name ?? null, sso: ssoConfigured(), centers: centersOf(actor),
+    ...(unencrypted && { unencrypted }),
+  });
 });
 
 app.get('/api/v1/ontology/schema', (_req, res) => {
@@ -6305,7 +6600,7 @@ app.post('/api/v1/ontology/mcp/query', async (req, res) => {
     ? (req.body.arguments as Record<string, unknown>)
     : {};
   try {
-    const out = await queryAutoOntologyMcp(toolRaw as AllowedMcpTool, args, validateSafeExternalUrlWithDns);
+    const out = await queryAutoOntologyMcp(toolRaw as AllowedMcpTool, args, validateSafeExternalUrlWithDns, isTeam(req));
     res.json(out);
   } catch (err) {
     res.status(422).json({ error: (err as Error).message });
@@ -6620,11 +6915,14 @@ app.post('/api/v1/ontology/reports/ai-plan', async (req, res) => {
 // ---------------------------------------------------------------------------
 const UCAN_VALID_SHORT_KINDS = new Set(['center', 'donation_lot', 'source_verification']);
 
-app.get('/api/v1/ucan/node', (_req, res) => {
+app.get('/api/v1/ucan/node', (req, res) => {
+  const team = isTeam(req);
+  const issued = listIssuedSummaries().slice(0, 30);
+  const revoked = listRevocations().slice(0, 50);
   res.json({
     node: getNodeIdentity(),
-    recent_issued: listIssuedSummaries().slice(0, 30),
-    revocations: listRevocations().slice(0, 50),
+    recent_issued: team ? issued : issued.map(publicSummary),
+    revocations: team ? revoked : revoked.map(publicRevocation),
   });
 });
 
@@ -7054,7 +7352,7 @@ app.post('/api/v1/federated/custody/:lotId/transition', (req, res) => {
 });
 
 app.get('/api/v1/federated/blueprints/:name', async (req, res) => {
-  const entry = FEDERATED_BLUEPRINTS[req.params.name];
+  const entry = Object.hasOwn(FEDERATED_BLUEPRINTS, req.params.name) ? FEDERATED_BLUEPRINTS[req.params.name] : undefined;
   if (!entry) {
     res.status(404).json({ error: 'Blueprint no encontrado.' });
     return;
@@ -7075,13 +7373,22 @@ app.get('/api/v1/federated/blueprints/:name', async (req, res) => {
   }
 });
 
+// Cualquier ruta de API que no exista responde JSON 404, nunca la portada.
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Ruta no encontrada.' });
+});
+
+app.use(finalErrorHandler);
+
 async function startServer() {
   const port = resolveServerPort();
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(serveWebFiles(distDir));
     app.get('*', (_req, res) => {
+      res.status(404);
+      res.setHeader('X-Robots-Tag', 'noindex, follow');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else if (process.env.NODE_ENV === 'test') {
@@ -7134,7 +7441,7 @@ async function startServer() {
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
     if (!encryptionEnabled) {
-      console.warn('[cifrado] Falta LOPDP_HMAC_KEY: los pedidos de ayuda se guardan SIN cifrar. Genera una con: openssl rand -hex 32');
+      console.error('[cifrado] Falta LOPDP_HMAC_KEY: los pedidos de ayuda se guardan SIN cifrar. Genera una con: openssl rand -hex 32');
       return;
     }
     // Se espera a que la versión nueva quede en firme: la anterior no sabe leer lo cifrado.

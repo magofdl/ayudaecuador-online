@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, ChevronDown, TriangleAlert } from 'lucide-react';
 import { ECUADOR_PROVINCES } from '../../types/sitedeck';
 import { WALL_KINDS, WALL_MAX_PHOTOS, type WallKind } from '../../types/wall';
-import { Button, ButtonLink, ChoiceGroup, Field, FieldError, Notice, PhotoPicker } from '../design/ui';
-import { newKey, sendReport, shrinkPhoto } from '../submit';
+import { Button, ButtonLink, ChoiceGroup, ConsentCheck, Field, FieldError, Notice, PhotoPicker } from '../design/ui';
+import { newKey, SendError, sendReport, shrinkPhoto } from '../submit';
 import LegalLine from '../LegalLine';
+import { useFlow } from '../measure';
 
-type Errors = Partial<Record<'kind' | 'text' | 'province' | 'photos' | 'name' | 'consent', string>>;
+type Errors = Partial<Record<'kind' | 'text' | 'province' | 'photos' | 'name' | 'photoConsent' | 'consent', string>>;
 
 function Done({ published }: { published: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -35,7 +36,8 @@ export default function YaAyude() {
   const [place, setPlace] = useState('');
   const [show, setShow] = useState<'anonimo' | 'nombre' | 'equipo'>('anonimo');
   const [name, setName] = useState('');
-  const [consent, setConsent] = useState(false);
+  const [photoConsent, setPhotoConsent] = useState(false);
+  const [lopdpConsent, setLopdpConsent] = useState(false);
   const [photos, setPhotos] = useState<string[]>([]);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string>();
@@ -43,6 +45,7 @@ export default function YaAyude() {
   const [progress, setProgress] = useState<number | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const flow = useFlow('ya_ayude');
   const attempt = useRef({ body: '', key: '' });
   const form = useRef<HTMLFormElement>(null);
   const cheer = kind === 'animo';
@@ -62,7 +65,10 @@ export default function YaAyude() {
       }
     }
     setPhotos((old) => [...old, ...added]);
-    if (added.length) clear('photos');
+    if (added.length) {
+      flow.step('fotos');
+      clear('photos');
+    }
     if (failed) setPhotoError('No pudimos abrir una foto. Hazle una captura de pantalla y sube la captura.');
     setPhotoBusy(false);
   };
@@ -75,11 +81,14 @@ export default function YaAyude() {
     if (text.trim().length < 3) found.text = cheer ? 'Escribe tu mensaje.' : 'Cuenta qué entregaste.';
     if (!cheer && !province) found.province = 'Elige la provincia.';
     if (!cheer && !photos.length) found.photos = 'Sube al menos una foto de la entrega.';
-    if (photos.length && !consent) found.consent = 'Marca esta casilla para poder enviar las fotos.';
+    if (photos.length && !photoConsent) found.photoConsent = 'Marca esta casilla para poder enviar las fotos.';
+    if (!lopdpConsent) found.consent = 'Marca que aceptas el uso de tus datos para enviar tu publicación.';
     if (show === 'nombre' && name.trim().length < 2) found.name = 'Escribe el nombre que quieres mostrar.';
     setErrors(found);
     setFailure(null);
+    flow.step('enviar');
     if (Object.keys(found).length) {
+      flow.invalid(Object.keys(found));
       requestAnimationFrame(() => {
         const bad = form.current?.querySelector<HTMLElement>('[aria-invalid="true"], .pub-error');
         bad?.focus({ preventScroll: true });
@@ -87,14 +96,19 @@ export default function YaAyude() {
       });
       return;
     }
-    const post = { kind, text, province, place, name: show === 'nombre' ? name : '', may_publish: show !== 'equipo', consent, photos };
+    const post = {
+      kind, text, province, place, name: show === 'nombre' ? name : '', may_publish: show !== 'equipo',
+      consent: photoConsent, lopdp_consent_accepted: lopdpConsent, photos,
+    };
     const body = JSON.stringify(post);
     if (attempt.current.body !== body) attempt.current = { body, key: newKey() };
     setProgress(0);
     try {
       await sendReport({ ...post, idempotency_key: attempt.current.key }, setProgress, '/api/v1/muro');
+      flow.finish('enviado');
       setDone(true);
     } catch (err) {
+      flow.failed(err instanceof SendError ? 'servidor' : 'telefono');
       setFailure((err as Error).message);
     } finally {
       setProgress(null);
@@ -123,6 +137,7 @@ export default function YaAyude() {
           options={WALL_KINDS}
           value={kind}
           onChange={(id) => {
+            flow.step('opcion');
             setKind(id as WallKind);
             setErrors({});
           }}
@@ -136,7 +151,7 @@ export default function YaAyude() {
           error={errors.text}
         >
           {(props) => (
-            <textarea {...props} className="pub-input" rows={3} maxLength={400} value={text} onChange={(e) => { setText(e.target.value); clear('text'); }} />
+            <textarea {...props} className="pub-input" rows={3} maxLength={400} value={text} onChange={(e) => { flow.step('detalles'); setText(e.target.value); clear('text'); }} />
           )}
         </Field>
 
@@ -146,7 +161,7 @@ export default function YaAyude() {
             <Field label="Provincia" error={errors.province}>
               {(props) => (
                 <div className="pub-select">
-                  <select {...props} className="pub-input" value={province} onChange={(e) => { setProvince(e.target.value); clear('province'); }}>
+                  <select {...props} className="pub-input" value={province} onChange={(e) => { flow.step('lugar'); setProvince(e.target.value); clear('province'); }}>
                     <option value="">Elige una</option>
                     {ECUADOR_PROVINCES.map((p) => <option key={p}>{p}</option>)}
                   </select>
@@ -158,7 +173,7 @@ export default function YaAyude() {
               label={kind === 'centro' ? 'Nombre del centro (opcional)' : 'Ciudad o sector (opcional)'}
               hint={kind === 'centro' ? undefined : 'No escribas la dirección de una familia.'}
             >
-              {(props) => <input {...props} className="pub-input" maxLength={120} value={place} onChange={(e) => setPlace(e.target.value)} />}
+              {(props) => <input {...props} className="pub-input" maxLength={120} value={place} onChange={(e) => { flow.step('lugar'); setPlace(e.target.value); }} />}
             </Field>
           </fieldset>
         )}
@@ -181,10 +196,10 @@ export default function YaAyude() {
           {photos.length > 0 && (
             <div className="pub-field">
               <label className="pub-choice">
-                <input type="checkbox" checked={consent} aria-invalid={errors.consent ? true : undefined} onChange={(e) => { setConsent(e.target.checked); clear('consent'); }} />
+                <input type="checkbox" checked={photoConsent} aria-invalid={errors.photoConsent ? true : undefined} onChange={(e) => { setPhotoConsent(e.target.checked); clear('photoConsent'); }} />
                 Las personas que salen están de acuerdo y no se reconoce a ningún niño
               </label>
-              <FieldError id="muro-consent">{errors.consent}</FieldError>
+              <FieldError id="muro-photo-consent">{errors.photoConsent}</FieldError>
             </div>
           )}
         </div>
@@ -199,7 +214,7 @@ export default function YaAyude() {
               { id: 'equipo', label: 'No publicar, solo avisar al equipo' },
             ]}
             value={show}
-            onChange={(id) => setShow(id as typeof show)}
+            onChange={(id) => { flow.step('publicar_como'); setShow(id as typeof show); }}
           />
           {show === 'nombre' && (
             <Field label="Nombre" hint="Tuyo, de tu grupo o de tu empresa." error={errors.name}>
@@ -210,6 +225,7 @@ export default function YaAyude() {
 
         <div className="pub-stack">
           {failure && <Notice tone="danger" icon={TriangleAlert} title={failure} live="alert"><p>No perdiste nada: tus datos siguen aquí.</p></Notice>}
+          <ConsentCheck use="mostrar cómo se está ayudando" checked={lopdpConsent} onChange={(checked) => { flow.step('permiso'); setLopdpConsent(checked); clear('consent'); }} error={errors.consent} />
           <LegalLine />
           <Button type="submit" wide busy={progress !== null || photoBusy}>
             {progress !== null ? (progress < 100 && photos.length ? `Enviando… ${progress} %` : 'Enviando…') : failure ? 'Intentar otra vez' : 'Enviar'}

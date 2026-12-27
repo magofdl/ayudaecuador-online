@@ -9,7 +9,6 @@ export interface StackDependencyEntry {
 
 export type EnvGroup =
   | 'Core'
-  | 'Mapas'
   | 'IA y Cuotas'
   | 'Seguridad / LOPDP'
   | 'Fase 2 Protegida'
@@ -47,12 +46,12 @@ export const ACTIVE_STACK_TABLE: StackDependencyEntry[] = [
   { layer: 'Estilos', name: 'Tailwind CSS', version: '4.3.3', license: 'MIT', url: 'https://tailwindcss.com', purpose: 'Tokens Paper/Sepia/Charcoal y diseño responsivo.' },
   { layer: 'Iconografía', name: 'Lucide React', version: '0.546.0', license: 'ISC', url: 'https://lucide.dev', purpose: 'Iconos vectoriales ligeros con trazo uniforme.' },
   { layer: 'PWA Offline', name: 'vite-plugin-pwa', version: '2.0.0', license: 'MIT', url: 'https://vite-pwa-org.netlify.app', purpose: 'Service worker, caché de datos y operación sin señal.' },
-  { layer: 'Mapas', name: '@vis.gl/react-google-maps', version: '1.10.2', license: 'MIT', url: 'https://visgl.github.io/react-google-maps', purpose: 'Mapa interactivo y marcadores de centros verificados.' },
+  { layer: 'Mapas', name: 'Leaflet', version: '1.9.4', license: 'BSD-2-Clause', url: 'https://leafletjs.com', purpose: 'Mapa interactivo con datos de OpenStreetMap, sin clave ni costo.' },
   { layer: 'Backend API', name: 'Express', version: '4.21.2', license: 'MIT', url: 'https://expressjs.com', purpose: 'API REST, feeds públicos (.lnd, CSV, JSON Feed, GeoJSON), ontología y A2A.' },
   { layer: 'IA / Autogestión', name: '@google/genai', version: '2.4.0', license: 'Apache-2.0', url: 'https://github.com/googleapis/js-genai', purpose: 'Triaje asistido y planificación dinámica de reportes basados en ontología (nunca auto-aprueba).' },
   { layer: 'Códigos QR', name: 'qrcode', version: '1.5.4', license: 'MIT', url: 'https://github.com/soldair/node-qrcode', purpose: 'Generación SVG local de etiquetas imprimibles de lotes y centros.' },
   { layer: 'Env Config', name: 'dotenv', version: '17.2.3', license: 'BSD-2-Clause', url: 'https://github.com/motdotla/dotenv', purpose: 'Carga segura de variables de entorno en servidor.' },
-  { layer: 'Home público', name: 'Instatic (Easypanel)', version: 'latest', license: 'MIT / AGPL (ver repo)', url: 'https://github.com/corebunch/instatic', purpose: 'Sitio público estático que consume la API abierta.' },
+  { layer: 'Home público', name: 'Instatic (Easypanel)', version: '1.0.0', license: 'MIT / AGPL (ver repo)', url: 'https://github.com/corebunch/instatic', purpose: 'Sitio público estático que consume la API abierta.' },
   { layer: 'Docs completas + MCP', name: 'EmDash CMS (Easypanel)', version: 'Astro / Node', license: 'MIT (ver repo)', url: 'https://github.com/emdash-cms/emdash', purpose: 'Manuales extensos con ejemplos, colecciones tipadas y MCP nativo para agentes.' },
   { layer: 'Indexador semántico', name: 'Paquidermus Index', version: 'v0.5.1+', license: 'Open Source', url: 'https://github.com/vikingux/paquidermus-index', purpose: 'Índice externo MCP y espacios por app con tokens SHA-256.' },
   { layer: 'Ontología externa', name: 'auto-ontology-mcp', version: 'MCP read-only', license: 'Open Source', url: 'https://github.com/gogoymh/auto-ontology-mcp', purpose: 'Capa semántica opcional con lista blanca de 7 herramientas de lectura.' },
@@ -122,7 +121,7 @@ export const ENV_VARIABLES_CATALOG: EnvVariableDoc[] = [
   {
     name: 'PERSISTENCE_DIR',
     group: 'Persistencia',
-    service: 'Almacenes en memoria (Fase 1 y Fase 2: donaciones, intake, editorial, vías, enlaces cortos, fuentes, voluntarios, gobernanza, mensajería, operaciones federadas, ontología, fuentes RSS y reunificación)',
+    service: 'Almacenes en memoria (Fase 1 y Fase 2: donaciones, intake, editorial, vías, enlaces cortos, fuentes, voluntarios, gobernanza, mensajería, operaciones federadas, ontología, fuentes RSS, apps y claves de Paquidermus y reunificación)',
     required: 'Opcional',
     scope: 'Servidor',
     phase2Policy: 'Transversal',
@@ -168,7 +167,7 @@ export const ENV_VARIABLES_CATALOG: EnvVariableDoc[] = [
     defaultValue: '(usa APP_URL)',
     example: 'https://app.ayudaecuador.online',
     description: 'Origen explícito para construir URLs de redirección local (/r/:slug) cuando el proxy no envía Host público.',
-    manual: 'Útil detrás de Cloudflare Tunnel o Traefik en Easypanel. Si se omite, el backend usa APP_URL o el encabezado X-Forwarded-Host.',
+    manual: 'Útil detrás de Cloudflare Tunnel o Traefik en Easypanel. Si se omite, el backend usa el encabezado Host.',
     testHint: 'Revisa el campo short_url en POST /api/v1/links',
   },
   {
@@ -183,21 +182,6 @@ export const ENV_VARIABLES_CATALOG: EnvVariableDoc[] = [
     description: 'Desactiva WebSocket de Hot Module Replacement detrás de proxies o iframes.',
     manual: 'En entornos cloud o preview donde WebSocket se cierra sin abrir, define `DISABLE_HMR=true`. En producción no afecta.',
     testHint: 'No deben aparecer errores de WebSocket en consola del navegador.',
-  },
-
-  // --- Mapas ---
-  {
-    name: 'VITE_GOOGLE_MAPS_API_KEY',
-    group: 'Mapas',
-    service: 'Google Maps Platform',
-    required: 'Recomendada',
-    scope: 'Cliente (VITE_)',
-    phase2Policy: 'Bloqueado (solo Fase 1)',
-    defaultValue: '(sin mapa interactivo)',
-    example: 'AIza...restringida_por_dominio',
-    description: 'Clave pública del navegador para renderizar el mapa de centros verificados.',
-    manual: 'Activa Maps JavaScript API en Google Cloud, restringe por HTTP Referrer a tu dominio exacto (`https://app.ayudaecuador.online/*`) y pon límite diario de cuota. Como empieza con `VITE_`, se incrusta al compilar `vite build`.',
-    testHint: 'Abre "Centros y mapa" y verifica los pines sin errores en consola.',
   },
 
   // --- IA y Cuotas ---
@@ -707,7 +691,7 @@ export const ENV_VARIABLES_CATALOG: EnvVariableDoc[] = [
     phase2Policy: 'Bloqueado (solo Fase 1)',
     defaultValue: '3001',
     example: '3001',
-    description: 'Puerto interno del contenedor `ghcr.io/corebunch/instatic:latest`.',
+    description: 'Puerto interno del contenedor `ghcr.io/corebunch/instatic:1.0.0`.',
     manual: 'Configura el dominio en Easypanel apuntando al puerto 3001 para evitar conflictos con el backend (3000).',
     testHint: 'curl http://127.0.0.1:3001',
   },

@@ -1,7 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { ChevronDown, ExternalLink, MapPin, Navigation, RefreshCw } from 'lucide-react';
-import { Button, buttonVariants } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
 import { SkeletonLine } from '../shell/ListSkeleton';
 import type { FeedStatus } from '../../hooks/useSituation';
 import {
@@ -14,6 +12,8 @@ import {
   type SituationAlert,
   type SituationRoad,
 } from '../../lib/situation';
+import { groupAlerts, groupRoads, type SituationGroup } from '../../lib/situationGroups';
+import { Button, ButtonLink } from '../../public/design/ui';
 import type { EmergencyAlertLevel, PreviewCenter } from '../../types/sitedeck';
 
 const LEVEL_LABEL: Record<EmergencyAlertLevel, string> = {
@@ -37,11 +37,8 @@ function levelTone(level: EmergencyAlertLevel): string {
 }
 
 function Tag({ tone, children }: { tone: string; children: ReactNode }) {
-  return <span className={`inline-flex rounded-md px-2 py-0.5 text-xs font-semibold ${tone}`}>{children}</span>;
+  return <span className={`inline-flex rounded-md px-2 py-0.5 text-sm font-bold ${tone}`}>{children}</span>;
 }
-
-/** Cuántos registros se ven antes de «Mostrar todas» en la vista de todo el país. */
-const NATIONAL_PREVIEW = 3;
 
 function SourceLine({
   label,
@@ -57,7 +54,7 @@ function SourceLine({
 }) {
   const stale = staleNotice(updatedAt);
   return (
-    <p className="flex min-h-11 flex-wrap items-center gap-x-3 text-[0.8125rem] text-[var(--ink-muted)] md:min-h-8">
+    <p className="flex min-h-11 flex-wrap items-center gap-x-3 text-sm text-[var(--ink-muted)]">
       <time dateTime={updatedAt} className={stale ? 'font-semibold text-[var(--alert-orange)]' : undefined}>
         {stale ?? formatUpdatedAt(updatedAt)}
       </time>
@@ -67,14 +64,79 @@ function SourceLine({
           href={url}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex min-h-8 items-center gap-1 font-medium text-[var(--accent-ink)] underline decoration-[var(--border-strong)] underline-offset-4 hover:decoration-current"
+          className="pub-link"
         >
           {linkText ?? 'Ver fuente'}
-          <ExternalLink className="size-3.5" aria-hidden="true" />
-          <span className="sr-only">(abre en otra pestaña)</span>
+          <ExternalLink className="size-4" aria-hidden="true" />
+          <span className="sr-only"> (abre en otra pestaña)</span>
         </a>
       )}
     </p>
+  );
+}
+
+/** Una línea por registro: qué pasa, dónde y de cuándo es. El detalle sale al tocarla. */
+function BriefRow({ tag, title, meta, updatedAt, children }: { tag?: ReactNode; title: string; meta?: string; updatedAt: string; children: ReactNode }) {
+  return (
+    <details className="pub-brief">
+      <summary>
+        <div>
+          {tag}
+          <h3 className="pub-item__title">{title}</h3>
+          <span className="pub-item__meta">{[meta, formatUpdatedAt(updatedAt)].filter(Boolean).join(' · ')}</span>
+        </div>
+        <ChevronDown size={24} aria-hidden="true" />
+      </summary>
+      <div className="space-y-1.5 pb-4">{children}</div>
+    </details>
+  );
+}
+
+/** Diez alertas en lista no se leen. La tabla dice qué pasa, cuántas hay y de cuándo es lo último; al tocar una fila salen sus registros. */
+function GroupTable<T extends { id: string }>({ id, caption, first, groups, renderItem }: {
+  id: string;
+  caption: string;
+  /** Título de la primera columna. */
+  first: string;
+  groups: SituationGroup<T>[];
+  renderItem: (item: T) => ReactNode;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <table id={`${id}-lista`} className="pub-groups">
+      <caption className="pub-sr">{caption}</caption>
+      <thead>
+        <tr><th scope="col">{first}</th><th scope="col">Cuántas</th><th scope="col">Último</th></tr>
+      </thead>
+      <tbody>
+        {groups.map((group) => {
+          const on = group.key === open;
+          return (
+            <Fragment key={group.key}>
+              <tr className="pub-groups__row">
+                <th scope="row">
+                  <button type="button" aria-expanded={on} onClick={() => setOpen(on ? null : group.key)}>
+                    {group.label} {group.note && <span className="pub-groups__note">{group.note}</span>}
+                  </button>
+                </th>
+                <td className="pub-groups__count">{group.items.length}</td>
+                <td className="pub-groups__when">
+                  <time dateTime={group.latest}>{formatUpdatedAt(group.latest).split(',')[0]}</time>
+                  <ChevronDown size={24} aria-hidden="true" />
+                </td>
+              </tr>
+              {on && (
+                <tr>
+                  <td colSpan={3} className="pub-groups__open">
+                    <ul>{group.items.map((item) => <li key={item.id}>{renderItem(item)}</li>)}</ul>
+                  </td>
+                </tr>
+              )}
+            </Fragment>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
@@ -87,12 +149,12 @@ function RowSkeleton({ tag }: { tag: boolean }) {
         <SkeletonLine width="w-11/12" />
         <SkeletonLine className="sm:hidden" width="w-1/3" />
       </div>
-      <div className="max-w-prose text-sm leading-relaxed">
+      <div className="max-w-prose text-pretty">
         <SkeletonLine />
         <SkeletonLine width="w-2/3" />
       </div>
-      {!tag && <SkeletonLine className="text-[0.8125rem]" width="w-28" />}
-      <div className="flex min-h-11 items-center text-[0.8125rem] md:min-h-8">
+      {!tag && <SkeletonLine className="text-sm" width="w-28" />}
+      <div className="flex min-h-11 items-center text-sm">
         <SkeletonLine className="w-full" width="w-44" />
       </div>
     </li>
@@ -107,11 +169,12 @@ function FeedSection<T extends { id: string; updatedAt: string }>({
   status,
   savedAt,
   items,
-  province,
   emptyText,
   staleAdvice,
   onRetry,
   action,
+  first,
+  groups,
   renderItem,
 }: {
   id: string;
@@ -123,17 +186,16 @@ function FeedSection<T extends { id: string; updatedAt: string }>({
   status: FeedStatus;
   savedAt: string | null;
   items: T[];
-  province: string;
   emptyText: string;
   /** Qué hacer cuando hay datos sin confirmar. */
   staleAdvice: string;
   onRetry: () => void;
   action?: ReactNode;
+  /** Título de la primera columna. */
+  first: string;
+  groups: SituationGroup<T>[];
   renderItem: (item: T) => ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const collapsible = !province && items.length > NATIONAL_PREVIEW;
-  const visible = collapsible && !expanded ? items.slice(0, NATIONAL_PREVIEW) : items;
   const latest = latestUpdate(items);
   const waiting = status === 'loading' && items.length === 0;
   return (
@@ -144,16 +206,16 @@ function FeedSection<T extends { id: string; updatedAt: string }>({
       aria-busy={waiting}
       className="scroll-mt-20 outline-none"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-[var(--border-strong)] pb-3">
-        <h3 id={`${id}-title`} className="text-lg font-bold tracking-tight text-[var(--ink-primary)]">
+      <div className="pub-provincia__head">
+        <h2 id={`${id}-title`} className="pub-h2">
           {title}
           {waiting && <SkeletonLine className="ml-2 inline-flex align-bottom" width="w-4" />}
           {items.length > 0 && (
             <span className="ml-2 font-medium tabular-nums text-[var(--ink-muted)]">{items.length}</span>
           )}
-        </h3>
+        </h2>
         {(latest || waiting) && (
-          <p className="flex items-center gap-1 text-[0.8125rem] text-[var(--ink-muted)]">
+          <p className="flex items-center gap-1 text-sm text-[var(--ink-muted)]">
             Último dato:
             {latest ? <span>{formatUpdatedAt(latest)}</span> : <SkeletonLine width="w-16" />}
           </p>
@@ -161,35 +223,23 @@ function FeedSection<T extends { id: string; updatedAt: string }>({
       </div>
 
       {savedAt && status === 'ready' && (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] py-3 text-sm text-[var(--ink-primary)]">
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] py-3 text-[var(--ink-primary)]">
           <p>
             Datos guardados: {formatUpdatedAt(savedAt)}. <span className="text-[var(--ink-secondary)]">La situación pudo cambiar.</span>
           </p>
-          <Button variant="outline" className="h-11 cursor-pointer px-3" onClick={onRetry}>
-            <RefreshCw aria-hidden="true" />
-            Actualizar
-          </Button>
+          <Button variant="quiet" icon={RefreshCw} onClick={onRetry}>Actualizar</Button>
         </div>
       )}
 
       {status === 'error' && (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-3 py-4 text-sm text-[var(--ink-secondary)]">
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 py-4 text-[var(--ink-secondary)]">
           <p>
             {items.length > 0
               ? 'No pudimos actualizar. Ves los últimos datos cargados.'
               : 'No pudimos cargar esta información. Revisa tu conexión.'}
           </p>
-          <Button variant="outline" className="h-11 cursor-pointer px-3" onClick={onRetry}>
-            <RefreshCw aria-hidden="true" />
-            Reintentar
-          </Button>
+          <Button variant="quiet" icon={RefreshCw} onClick={onRetry}>Reintentar</Button>
         </div>
-      )}
-
-      {visible.some((item) => staleNotice(item.updatedAt)) && (
-        <p className="border-b border-[var(--border-hairline)] py-3 text-sm leading-relaxed text-[var(--ink-primary)]">
-          Hay datos con más de {STALE_AFTER_HOURS} horas sin confirmar. {staleAdvice}
-        </p>
       )}
 
       {waiting && (
@@ -204,33 +254,20 @@ function FeedSection<T extends { id: string; updatedAt: string }>({
       )}
 
       {status === 'ready' && items.length === 0 && (
-        <p className="py-5 text-sm leading-relaxed text-[var(--ink-secondary)]">{emptyText}</p>
+        <p className="py-5 text-[var(--ink-secondary)]">{emptyText}</p>
       )}
 
       {items.length > 0 && (
-        <ul id={`${id}-lista`} className="divide-y divide-[var(--border-hairline)]">
-          {visible.map((item) => (
-            <li key={item.id} className="space-y-1.5 py-4">
-              {renderItem(item)}
-            </li>
-          ))}
-        </ul>
+        <GroupTable id={id} caption={title} first={first} groups={groups} renderItem={renderItem} />
+      )}
+      {items.some((item) => staleNotice(item.updatedAt)) && (
+        <p className="pt-3 text-[var(--ink-secondary)]">
+          Hay datos con más de {STALE_AFTER_HOURS} horas sin confirmar. {staleAdvice}
+        </p>
       )}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-3">
-        {waiting && !province && (
+        {waiting && (
           <span aria-hidden="true" className="block h-11 w-44 animate-pulse rounded-lg bg-[var(--border-hairline)]" />
-        )}
-        {collapsible && (
-          <Button
-            variant="outline"
-            className="h-11 cursor-pointer px-4"
-            aria-expanded={expanded}
-            aria-controls={`${id}-lista`}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            {expanded ? 'Mostrar menos' : `Mostrar todas (${items.length})`}
-            <ChevronDown className={expanded ? 'rotate-180' : ''} aria-hidden="true" />
-          </Button>
         )}
         {action}
       </div>
@@ -257,20 +294,27 @@ export function AlertList({ items, status, savedAt, province, onRetry, action }:
       savedAt={savedAt}
       status={status}
       items={items}
-      province={province}
       onRetry={onRetry}
       action={action}
       staleAdvice="Una alerta sin confirmar puede seguir vigente: sigue las indicaciones de las autoridades."
+      first="Qué pasa"
+      groups={groupAlerts(items)}
       emptyText={`No hay alertas registradas aquí para ${province || 'Ecuador'}. Eso no descarta un riesgo: sigue las indicaciones de las autoridades.`}
       renderItem={(alert) => (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            <Tag tone={levelTone(alert.level)}>{LEVEL_LABEL[alert.level]}</Tag>
-            {!alert.verified && <span className="text-[0.8125rem] text-[var(--ink-muted)]">En monitoreo</span>}
-          </div>
-          <h4 className="text-base font-semibold leading-snug text-[var(--ink-primary)]">{alert.title}</h4>
+        <BriefRow
+          title={alert.title}
+          updatedAt={alert.updatedAt}
+          tag={(alert.level || !alert.verified) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {alert.level && <Tag tone={levelTone(alert.level)}>{LEVEL_LABEL[alert.level]}</Tag>}
+              {!alert.verified && (
+                <span className="text-sm text-[var(--ink-muted)]">{alert.level ? 'En monitoreo' : 'Por confirmar'}</span>
+              )}
+            </div>
+          )}
+        >
           {alert.summary && (
-            <p className="max-w-prose text-sm leading-relaxed text-[var(--ink-secondary)]">{alert.summary}</p>
+            <p className="max-w-prose text-pretty text-[var(--ink-secondary)]">{alert.summary}</p>
           )}
           <SourceLine
             label={alert.sourceUrl ? null : (alert.sourceLabel ?? alert.issuer)}
@@ -278,7 +322,7 @@ export function AlertList({ items, status, savedAt, province, onRetry, action }:
             url={alert.sourceUrl}
             updatedAt={alert.updatedAt}
           />
-        </>
+        </BriefRow>
       )}
     />
   );
@@ -293,29 +337,36 @@ export function RoadList({ items, status, savedAt, province, onRetry, action }: 
       savedAt={savedAt}
       status={status}
       items={items}
-      province={province}
       onRetry={onRetry}
       action={action}
       staleAdvice="No significa que la vía esté abierta: confirma su estado antes de viajar."
+      first={province ? 'Estado' : 'Provincia'}
+      groups={groupRoads(items, province)}
       emptyText={`No hay cierres registrados aquí para ${province || 'Ecuador'}. Confirma el estado de la vía antes de viajar.`}
       renderItem={(road) => (
-        <>
-          <h4 className="text-base font-semibold leading-snug text-[var(--ink-primary)]">{road.title}</h4>
-          <p className="max-w-prose text-sm leading-relaxed text-[var(--ink-secondary)]">{road.detail}</p>
+        <BriefRow
+          title={road.title}
+          updatedAt={road.updatedAt}
+          tag={road.stateLabel && (
+            <div><Tag tone={road.stateLabel === 'Cerrada' ? TONE.red : TONE.orange}>{road.stateLabel}</Tag></div>
+          )}
+        >
+          <p className="max-w-prose text-pretty text-[var(--ink-secondary)]">{road.detail}</p>
           {road.alternateRoute && (
-            <p className="flex max-w-prose items-start gap-2 text-sm leading-relaxed text-[var(--ink-primary)]">
-              <Navigation className="mt-1 size-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+            <p className="flex max-w-prose items-start gap-2 text-[var(--ink-primary)]">
+              <Navigation className="mt-1.5 size-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
               <span>
                 <strong className="font-semibold">Ruta alterna:</strong> {road.alternateRoute}
               </span>
             </p>
           )}
-          <p className="flex flex-wrap gap-x-3 text-[0.8125rem] text-[var(--ink-muted)]">
-            {!province && <span>{road.province}</span>}
-            <span>{road.status === 'en_evaluacion' ? 'En evaluación' : 'Reportado, por confirmar'}</span>
+          <p className="flex flex-wrap gap-x-3 text-sm text-[var(--ink-muted)]">
+            {road.status === 'reportado'
+              ? <span>Reportado, por confirmar</span>
+              : !road.stateLabel && <span>En evaluación</span>}
           </p>
           <SourceLine url={road.sourceUrl} updatedAt={road.updatedAt} />
-        </>
+        </BriefRow>
       )}
     />
   );
@@ -337,14 +388,14 @@ export function PointList({ points, onOpen }: { points: ListedPoint[]; onOpen: (
             className="flex flex-col gap-3 border-b border-[var(--border-hairline)] py-5"
           >
             <div className="flex-1 space-y-1.5">
-              <h4 className="text-base font-semibold leading-snug text-[var(--ink-primary)]">{center.name}</h4>
-              <p className="flex items-start gap-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
-                <MapPin className="mt-1 size-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+              <h3 className="pub-item__title">{center.name}</h3>
+              <p className="flex items-start gap-2 text-[var(--ink-secondary)]">
+                <MapPin className="mt-1.5 size-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
                 <span>
                   {center.canton}, {center.address_line}
                 </span>
               </p>
-              <p className="flex flex-wrap gap-x-3 text-[0.8125rem] text-[var(--ink-muted)]">
+              <p className="flex flex-wrap gap-x-3 text-sm text-[var(--ink-muted)]">
                 {open !== null && (
                   <span className={open ? 'font-semibold text-[var(--accent-ink)]' : 'font-semibold text-[var(--ink-secondary)]'}>
                     {open ? 'En horario de atención' : 'Fuera de horario'}
@@ -358,25 +409,20 @@ export function PointList({ points, onOpen }: { points: ListedPoint[]; onOpen: (
                 )}
               </p>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <a
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              <ButtonLink
+                variant="quiet"
+                icon={Navigation}
                 href={directionsUrl(center.latitude, center.longitude)}
                 target="_blank"
                 rel="noreferrer"
                 aria-label={`Cómo llegar a ${center.name} (abre Google Maps)`}
-                className={cn(buttonVariants({ variant: 'outline' }), 'h-11 px-3')}
               >
-                <Navigation aria-hidden="true" />
                 Cómo llegar
-              </a>
-              <Button
-                variant="ghost"
-                className="h-11 cursor-pointer px-3"
-                aria-label={`Ver ficha de ${center.name}`}
-                onClick={() => onOpen(center.slug)}
-              >
+              </ButtonLink>
+              <button type="button" className="pub-link" aria-label={`Ver ficha de ${center.name}`} onClick={() => onOpen(center.slug)}>
                 Ver ficha
-              </Button>
+              </button>
             </div>
           </li>
         );

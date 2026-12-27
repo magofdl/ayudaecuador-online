@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { TEST_ADMIN_TOKEN, TEST_CURATOR_TOKEN, curatorTokenHeader, jsonFetch, startTestServer, type StartedServer } from './helpers.ts';
+import type { QuickReport } from '../src/types/quickReports.ts';
+import { TEST_ADMIN_TOKEN, TEST_CURATOR_TOKEN, curatorTokenHeader, jsonFetch, startTestServer, type StartedServer, testJpeg } from './helpers.ts';
 
 const PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -57,8 +58,7 @@ describe('reportes rápidos privados', { timeout: 60000 }, () => {
   });
 
   it('acepta fotos grandes, rechaza archivos falsos y borra todo', async () => {
-    const jpeg = Buffer.alloc(1_000_000, 1);
-    jpeg.set([0xff, 0xd8, 0xff]);
+    const jpeg = testJpeg(1_000_000);
     const report = { kind: 'reporte', topic: 'via_cerrada', latitude: -1, longitude: -80 };
     const big = await post({ ...report, photos: Array(3).fill(`data:image/jpeg;base64,${jpeg.toString('base64')}`) });
     assert.equal(big.res.status, 201);
@@ -82,12 +82,37 @@ describe('reportes rápidos privados', { timeout: 60000 }, () => {
   });
 
   it('anota cuándo se escribió si esperó sin señal, y descarta horas imposibles', async () => {
-    const late = new Date(Date.now() - 3 * 3_600_000).toISOString();
-    for (const [n, written_at] of [late, '2099-01-01T00:00:00Z', 'x'].entries()) {
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const late = ago(3);
+    // Un teléfono puede guardarlo meses antes de tener señal.
+    const months = ago(200 * 24);
+    for (const [n, written_at] of [late, months, '2099-01-01T00:00:00Z', 'x'].entries()) {
       assert.equal((await post({ ...help, photos: [], idempotency_key: `tarde-${n}`, written_at })).res.status, 201);
     }
     const saved = ((await jsonFetch(url, admin)).body as any).reports.filter((r: any) => r.idempotency_key.startsWith('tarde-'));
-    assert.deepEqual(saved.map((r: any) => r.written_at).filter(Boolean), [late]);
+    assert.deepEqual(saved.map((r: any) => r.written_at).filter(Boolean).sort(), [months, late]);
+  });
+
+  it('un teléfono que reenvía tarde no revive un pedido que la persona pidió borrar', async () => {
+    const again = { ...help, idempotency_key: 'k-borrado', details: 'Pedido que se borra' };
+    const { body } = await post(again);
+    const item = `${url}/${body.id}`;
+    await jsonFetch(item, { method: 'PATCH', ...admin, body: JSON.stringify({ archived: true }) });
+    assert.equal((await fetch(item, { method: 'DELETE', ...admin })).status, 204);
+    const check = async () => {
+      const late = await post(again);
+      assert.equal(late.res.status, 200);
+      assert.deepEqual(late.body, { id: body.id }, 'recibe su código y deja de reintentar');
+      const { reports } = (await jsonFetch(url, admin)).body as any;
+      assert.equal(reports.some((r: any) => r.idempotency_key === 'k-borrado'), false);
+    };
+    await check();
+    await server.stop();
+    await start();
+    await check();
+    const [mark, ...others] = await fs.readdir(path.join(dir, 'erased'));
+    assert.deepEqual(others, []);
+    assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(path.join(dir, 'erased', mark), 'utf8'))).sort(), ['id', 'idempotency_key'], 'no queda nada de la persona');
   });
 
   it('pide ubicación y teléfono con mensajes claros', async () => {
@@ -109,5 +134,51 @@ describe('reportes rápidos privados', { timeout: 60000 }, () => {
     assert.equal((await patch({ status: 'en_atencion' })).res.status, 200);
     assert.equal((await summary()).waiting, before.waiting);
     assert.equal((await jsonFetch(`${url}/${body.id}`, { method: 'PATCH', headers: { ...admin.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: true }) })).res.status, 200);
+  });
+
+  it('conserva el aviso aceptado sin conexión aunque cambie antes de la entrega o del reintento', async () => {
+    const written_at = new Date(Date.now() - 86_400_000).toISOString();
+    const pedido = {
+      ...help, photos: [], idempotency_key: 'aviso-anterior', written_at,
+      lopdp_consent_accepted: true, lopdp_consent_version: 'lopdp-ec-2026.2',
+    };
+    const first = await post(pedido);
+    assert.equal(first.res.status, 201);
+    assert.equal('consent' in first.body, false);
+    const stored = async () => {
+      const { body } = await jsonFetch(url, admin);
+      return (body.reports as QuickReport[]).find((report) => report.id === first.body.id);
+    };
+    const original = await stored();
+    assert.equal(original?.consent?.version, 'lopdp-ec-2026.2');
+    assert.equal(original?.written_at, written_at);
+    assert.ok(Date.parse(original.consent.accepted_at) > Date.parse(written_at));
+    const retry = await post({ ...pedido, lopdp_consent_version: 'lopdp-ec-2026.5' });
+    assert.equal(retry.res.status, 200);
+    assert.equal(retry.body.id, first.body.id);
+    assert.deepEqual((await stored())?.consent, original.consent);
+  });
+
+  it('entrega reportes antiguos sin atribuirles otro aviso ni inventar una aceptación', async () => {
+    const reporte = {
+      kind: 'reporte', topic: 'via_cerrada', details: 'Vía cerrada', province: 'Manabí', place: 'Entrada al pueblo',
+      written_at: new Date().toISOString(), lopdp_consent_accepted: true,
+    };
+    const cases = [
+      [{}, 'desconocida'],
+      [{ lopdp_consent_version: 'lopdp-ec-2026.4' }, 'desconocida'],
+      [{ lopdp_consent_version: ['lopdp-ec-2026.2'] }, 'desconocida'],
+      [{ lopdp_consent_version: 'lopdp-ec-2026.3' }, 'lopdp-ec-2026.3'],
+      [{ lopdp_consent_accepted: false, lopdp_consent_version: 'lopdp-ec-2026.2' }, undefined],
+    ] as const;
+    for (const [fields, version] of cases) {
+      const { res, body } = await post({ ...reporte, ...fields });
+      assert.equal(res.status, 201);
+      const reports = (await jsonFetch(url, admin)).body.reports as QuickReport[];
+      const saved = reports.find((report) => report.id === body.id);
+      assert.ok(saved);
+      if (version) assert.equal(saved.consent?.version, version);
+      else assert.equal(saved.consent, undefined);
+    }
   });
 });

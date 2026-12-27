@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { EL_NINO_2026_RECORDS } from './elNino2026Seed.ts';
 import { loadPersisted, mergeSavedWithSeeds, refreshUntouched, savePersisted } from './persistence.ts';
+import { relabelHistory } from './sourceLabels.ts';
 
 export type InfraCategory =
   | 'dano_estructural'
@@ -35,6 +36,8 @@ export interface InfrastructureReport {
   longitude: number;
   /** Qué tan exacta es la ubicación, en palabras de quien lee. */
   location_note?: string;
+  /** Número de la troncal que nombra la fuente (E20): el mapa público dibuja su trazado. */
+  route_ref?: string;
   address_reference?: string | null;
   source_uri?: string | null;
   evidence_url: string | null;
@@ -115,6 +118,7 @@ function seedElNinoRoads(): InfrastructureReport[] {
       latitude: def.lat,
       longitude: def.lng,
       location_note: def.where,
+      ...(rec.route_ref ? { route_ref: rec.route_ref } : {}),
       address_reference: rec.address_or_ref || rec.city,
       source_uri: rec.source_uri,
       evidence_url: rec.source_uri,
@@ -149,9 +153,9 @@ if (Array.isArray(savedInfrastructure) && savedInfrastructure.length > 0) {
   const validSaved = savedInfrastructure.filter((item) => item && typeof item.id === 'string');
   // La ubicación de los datos base sale del código: así una corrección llega aunque ya estén guardados.
   const seeds = new Map(infraStore.map((item) => [item.id, item]));
-  const located = refreshUntouched(infraStore, validSaved).map((item) => {
+  const located = refreshUntouched(infraStore, validSaved).map(relabelHistory).map((item) => {
     const seed = seeds.get(item.id);
-    return seed ? { ...item, latitude: seed.latitude, longitude: seed.longitude, location_note: seed.location_note } : item;
+    return seed ? { ...item, latitude: seed.latitude, longitude: seed.longitude, location_note: seed.location_note, route_ref: seed.route_ref } : item;
   });
   const merged = mergeSavedWithSeeds(infraStore, located);
   infraStore.splice(0, infraStore.length, ...merged);

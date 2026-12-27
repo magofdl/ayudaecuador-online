@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Router, type RequestHandler, type Response } from 'express';
+import { json, Router, type ErrorRequestHandler, type RequestHandler, type Response } from 'express';
 import { ECUADOR_PROVINCES } from '../src/types/sitedeck.ts';
 import {
   MAX_PHOTOS,
@@ -10,7 +10,7 @@ import {
   type QuickReportStatus,
 } from '../src/types/quickReports.ts';
 import { UnreadableFileError } from './atRest.ts';
-import { readConsent } from './consent.ts';
+import { readQuickReportConsent } from './consent.ts';
 import { actorLabel, requireOntologyAdmin, type ResolvedActor } from './auth/actor.ts';
 import { appendAuditLog } from './governanceStore.ts';
 import { createIntakeReport } from './intakeStore.ts';
@@ -18,9 +18,16 @@ import { decodePhoto, EXTENSION, privateFiles as storage, readRecord } from './p
 
 const STATUSES = new Set<QuickReportStatus>(['nuevo', 'en_atencion', 'resuelto']);
 
-const reports = new Map<string, QuickReport>();
-const inFlight = new Map<string, Promise<QuickReport>>();
+type StoredQuickReport = QuickReport & { tracking_hash?: string };
+const TRACKING_HASH = /^[a-f0-9]{64}$/;
+const TRACKING_KEY = /^[a-f0-9]{32}$/;
+const REPORT_ID = /^AY-[A-F0-9]{8}$/;
+
+const reports = new Map<string, StoredQuickReport>();
+const inFlight = new Map<string, Promise<StoredQuickReport>>();
 let loading: Promise<void> | null = null;
+/** Clave de envío → código de lo que se borró a pedido de la persona: un teléfono que vuelve a enviar tarde no lo crea otra vez. */
+const erased = new Map<string, string>();
 /** Pedidos que no se pueden abrir. No deben impedir que entren otros, pero el equipo tiene que saberlo. */
 let unreadable = 0;
 
@@ -32,13 +39,21 @@ function ensureLoaded(): Promise<void> {
     let lost = 0;
     const keys = (await storage.list('reports')).filter((k) => k.endsWith('.json'));
     for (let i = 0; i < keys.length; i += 20) {
-      const records = await Promise.all(keys.slice(i, i + 20).map((k) => readRecord<QuickReport>(k).catch((err: Error) => {
+      const records = await Promise.all(keys.slice(i, i + 20).map((k) => readRecord<StoredQuickReport>(k).catch((err: Error) => {
         if (!(err instanceof UnreadableFileError)) throw err;
         console.error('[quick-reports]', err.message);
         lost += 1;
         return null;
       })));
       for (const report of records) if (report) reports.set(report.id, report);
+    }
+    for (const file of await storage.list('erased')) {
+      const mark = await readRecord<{ id: string; idempotency_key: string }>(file).catch((err: Error) => {
+        if (!(err instanceof UnreadableFileError)) throw err;
+        console.error('[quick-reports]', err.message);
+        return null;
+      });
+      if (mark) erased.set(mark.idempotency_key, mark.id);
     }
     unreadable = lost;
   })().catch((err) => {
@@ -48,7 +63,7 @@ function ensureLoaded(): Promise<void> {
   return loading;
 }
 
-async function save(report: QuickReport): Promise<void> {
+async function save(report: StoredQuickReport): Promise<void> {
   await storage.put(recordKey(report.id), Buffer.from(JSON.stringify(report)));
   reports.set(report.id, report);
 }
@@ -60,7 +75,7 @@ function inTurn<T>(task: () => Promise<T>): Promise<T> {
   turn = run.catch(() => undefined);
   return run;
 }
-function change(id: string, by: string, edit: (r: QuickReport) => { set: Partial<QuickReport>; action: NonNullable<QuickReport['history']>[number]['action'] } | null): Promise<QuickReport | null> {
+function change(id: string, by: string, edit: (r: StoredQuickReport) => { set: Partial<StoredQuickReport>; action: NonNullable<QuickReport['history']>[number]['action'] } | null): Promise<StoredQuickReport | null> {
   return inTurn(async () => {
     const current = reports.get(id);
     const next = current && edit(current);
@@ -72,9 +87,10 @@ function change(id: string, by: string, edit: (r: QuickReport) => { set: Partial
   });
 }
 
-type Draft = Omit<QuickReport, 'archived_at' | 'history' | 'id' | 'photos' | 'status' | 'published_code' | 'created_at' | 'updated_at'>;
+type Photo = { body: Buffer; type: string };
+type Draft = Omit<StoredQuickReport, 'archived_at' | 'history' | 'id' | 'photos' | 'relayed' | 'status' | 'published_code' | 'created_at' | 'updated_at'>;
 
-function parseBody(raw: unknown): { error: string } | { draft: Draft; photos: { body: Buffer; type: string }[] } {
+function parseBody(raw: unknown): { error: string } | { draft: Draft; photos: Photo[] } {
   const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const text = (key: string, max: number) =>
     typeof body[key] === 'string' ? (body[key] as string).trim().slice(0, max) : '';
@@ -114,7 +130,7 @@ function parseBody(raw: unknown): { error: string } | { draft: Draft; photos: { 
   if (!Array.isArray(rawPhotos) || rawPhotos.length > MAX_PHOTOS) {
     return { error: `Puedes subir hasta ${MAX_PHOTOS} fotos.` };
   }
-  const photos: { body: Buffer; type: string }[] = [];
+  const photos: Photo[] = [];
   for (const item of rawPhotos) {
     const photo = decodePhoto(item);
     if ('error' in photo) return photo;
@@ -125,15 +141,18 @@ function parseBody(raw: unknown): { error: string } | { draft: Draft; photos: { 
   }
 
   // Hora del teléfono: solo orienta. Se ignora si no es creíble o si llegó enseguida.
+  // Un pedido espera sin plazo en el teléfono: puede llegar meses después, y el equipo tiene que saberlo.
   const written = Date.parse(text('written_at', 40));
   const age = Date.now() - written;
-  const late = age > 5 * 60_000 && age < 60 * 86_400_000;
+  const late = age > 5 * 60_000 && age < 366 * 86_400_000;
 
   return {
     draft: {
       idempotency_key: text('idempotency_key', 80) || null,
       kind, topic, details, phone, province, place, latitude, longitude,
-      consent: readConsent(body),
+      ...(kind === 'ayuda' && typeof body.tracking_hash === 'string' && TRACKING_HASH.test(body.tracking_hash)
+        ? { tracking_hash: body.tracking_hash } : {}),
+      consent: readQuickReportConsent(body),
       ...(late && { written_at: new Date(written).toISOString() }),
     },
     photos,
@@ -153,26 +172,132 @@ function photosAllowed(ip: string, count: number): boolean {
   return ok;
 }
 
-async function createReport(draft: Draft, photos: { body: Buffer; type: string }[]): Promise<QuickReport> {
+const storePhotos = (id: string, photos: Photo[]) => Promise.all(photos.map(async (photo, i) => {
+  const key = `photos/${id}-${i}.${EXTENSION[photo.type]}`;
+  await storage.put(key, photo.body);
+  return { key, type: photo.type };
+}));
+
+async function createReport(draft: Draft, photos: Photo[], left?: Left): Promise<StoredQuickReport> {
   const id = `AY-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-  const stored = await Promise.all(
-    photos.map(async (photo, i) => {
-      const key = `photos/${id}-${i}.${EXTENSION[photo.type]}`;
-      await storage.put(key, photo.body);
-      return { key, type: photo.type };
-    })
-  );
+  const stored = await storePhotos(id, photos);
   const now = new Date().toISOString();
-  const report: QuickReport = {
+  const report: StoredQuickReport = {
     ...draft, id, photos: stored, status: 'nuevo', published_code: null, created_at: now, updated_at: now,
+    ...(left && { relayed: { at: now, ...left } }),
   };
   await save(report);
   return report;
 }
 
+/** Lo que no cupo en el QR de un pedido que trajo otra persona. */
+type Left = { photos: number; cut: boolean };
+
+/**
+ * Llegó el teléfono original de un pedido que otra persona trajo antes: se agrega lo que no cupo en el QR.
+ * `missing`: fotos que envió y no se guardaron. El teléfono ya no las repite, así que el aviso se queda.
+ */
+async function complete(id: string, draft: Draft, photos: Photo[], missing: number): Promise<StoredQuickReport | null> {
+  const stored = await storePhotos(id, photos);
+  const report = await change(id, 'el teléfono original', (r) => {
+    if (!r.relayed || (missing && r.relayed.lost)) return null;
+    const relayed = missing ? { ...r.relayed, photos: missing, cut: false, lost: true } : undefined;
+    // La huella de su clave tampoco viaja en el QR: con ella ya puede consultar su pedido.
+    return { set: { details: draft.details, photos: stored, relayed, tracking_hash: draft.tracking_hash }, action: missing ? 'completado_sin_fotos' : 'completado' };
+  });
+  // Si lo borraron mientras llegaban, sus fotos tampoco se quedan.
+  if (!report) await Promise.all(stored.map((p) => storage.remove(p.key)));
+  return report;
+}
+
+/** `receipt`: lo que recibe el teléfono de quien lo escribió. */
+type Submitted = { error: string } | { receipt: { id: string; photos_saved?: number; tracking_enabled?: boolean }; created: boolean };
+
+/** Guarda un pedido o reporte una sola vez, llegue por donde llegue. `left`: lo trajo otra persona (ver relay.ts). */
+export async function submitQuickReport(raw: unknown, ip: string, left?: Left): Promise<Submitted> {
+  const parsed = parseBody(raw);
+  if ('error' in parsed) return parsed;
+  const { draft, photos } = parsed;
+  const key = draft.idempotency_key;
+  await ensureLoaded();
+  // El texto de un pedido nunca se rechaza por espacio: solo se dejan fuera las fotos.
+  const allowed = async () => {
+    const room = await storage.hasRoom(photos.reduce((n, p) => n + p.body.length, 0), 0.95);
+    return !photos.length || (room && photosAllowed(ip, photos.length)) ? photos : [];
+  };
+  const existing = key ? [...reports.values()].find((r) => r.idempotency_key === key) : undefined;
+  const gone = !existing && key && erased.get(key);
+  if (gone) return { receipt: { id: gone }, created: false };
+  let pending = existing ? Promise.resolve(existing) : key ? inFlight.get(key) : undefined;
+  if (!pending) {
+    pending = allowed().then((kept) => createReport(draft, kept, left));
+    if (key) {
+      inFlight.set(key, pending);
+      const clear = () => inFlight.delete(key);
+      pending.then(clear, clear);
+    }
+  }
+  const report = await pending;
+  if (!report.relayed || left) return { receipt: submissionResponse(report, draft), created: !existing };
+  const kept = await allowed();
+  const full = await complete(report.id, draft, kept, photos.length - kept.length);
+  return { receipt: submissionResponse(full ?? report, draft), created: !existing };
+}
+
 function storageError(res: Response, err: unknown): void {
   console.error('[quick-reports]', (err as Error).message);
   res.status(503).json({ error: 'No pudimos guardar o leer los datos. Intenta otra vez en un momento.' });
+}
+
+function withoutTracking({ tracking_hash: _hash, ...report }: StoredQuickReport): QuickReport {
+  return report;
+}
+
+function sameTrackingHash(stored: string | undefined, candidate: string): boolean {
+  const valid = typeof stored === 'string' && TRACKING_HASH.test(stored);
+  const expected = valid ? stored : '0'.repeat(64);
+  return crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(candidate, 'hex')) && valid;
+}
+
+function submissionResponse(report: StoredQuickReport, draft: Draft) {
+  const enabled = !report.archived_at && report.kind === 'ayuda' && draft.kind === 'ayuda' && draft.tracking_hash
+    && sameTrackingHash(report.tracking_hash, draft.tracking_hash);
+  return { id: report.id, photos_saved: report.photos.length, ...(enabled ? { tracking_enabled: true } : {}) };
+}
+
+/** Se monta antes de los parsers de fotos y de los límites del alta y del resto de la API. */
+export function createQuickReportStatusRouter(statusLimiter: RequestHandler): Router {
+  const router = Router();
+  const missing = (res: Response) => res.status(404).json({ error: 'No pudimos consultar ese pedido con esos datos.' });
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, private');
+    next();
+  }, statusLimiter);
+  router.post('/', json({ limit: '1kb' }), async (req, res) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!body || typeof body.id !== 'string' || !REPORT_ID.test(body.id)
+      || typeof body.tracking_key !== 'string' || !TRACKING_KEY.test(body.tracking_key)) {
+      missing(res);
+      return;
+    }
+    try {
+      await ensureLoaded();
+      const report = reports.get(body.id);
+      const digest = crypto.createHash('sha256').update(body.tracking_key, 'utf8').digest('hex');
+      const matches = sameTrackingHash(report?.tracking_hash, digest);
+      if (!matches || !report || report.kind !== 'ayuda' || report.archived_at) {
+        missing(res);
+        return;
+      }
+      res.json({ status: report.status, updated_at: report.updated_at });
+    } catch {
+      res.status(503).json({ error: 'No pudimos consultar el pedido. Intenta otra vez en un momento.' });
+    }
+  });
+  const invalidBody: ErrorRequestHandler = (_err, _req, res, _next) => { missing(res); };
+  router.use(invalidBody);
+  router.use((_req, res) => { missing(res); });
+  return router;
 }
 
 const INTAKE_CATEGORY: Record<string, string> = { via_cerrada: 'via', puente: 'via', deslizamiento: 'via' };
@@ -182,34 +307,10 @@ export function createQuickReportsRouter(submitLimiter: RequestHandler): Router 
   const router = Router();
 
   router.post('/', submitLimiter, async (req, res) => {
-    const parsed = parseBody(req.body);
-    if ('error' in parsed) {
-      res.status(422).json({ error: parsed.error });
-      return;
-    }
-    const key = parsed.draft.idempotency_key;
     try {
-      await ensureLoaded();
-      const existing = key ? [...reports.values()].find((r) => r.idempotency_key === key) : undefined;
-      if (existing) {
-        res.json({ id: existing.id, photos_saved: existing.photos.length });
-        return;
-      }
-      let pending = key ? inFlight.get(key) : undefined;
-      if (!pending) {
-        // El texto de un pedido nunca se rechaza por espacio: solo se dejan fuera las fotos.
-        const bytes = parsed.photos.reduce((n, p) => n + p.body.length, 0);
-        const ip = req.ip ?? '';
-        pending = storage.hasRoom(bytes, 0.95).then((room) =>
-          createReport(parsed.draft, !parsed.photos.length || (room && photosAllowed(ip, parsed.photos.length)) ? parsed.photos : []));
-        if (key) {
-          inFlight.set(key, pending);
-          const clear = () => inFlight.delete(key);
-          pending.then(clear, clear);
-        }
-      }
-      const report = await pending;
-      res.status(201).json({ id: report.id, photos_saved: report.photos.length });
+      const result = await submitQuickReport(req.body, req.ip ?? '');
+      if ('error' in result) res.status(422).json({ error: result.error });
+      else res.status(result.created ? 201 : 200).json(result.receipt);
     } catch (err) {
       storageError(res, err);
     }
@@ -228,7 +329,7 @@ export function createQuickReportsRouter(submitLimiter: RequestHandler): Router 
     try {
       await ensureLoaded();
       const items = [...reports.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
-      res.json({ count: items.length, unreadable, reports: items });
+      res.json({ count: items.length, unreadable, reports: items.map(withoutTracking) });
     } catch (err) {
       storageError(res, err);
     }
@@ -285,7 +386,7 @@ export function createQuickReportsRouter(submitLimiter: RequestHandler): Router 
           : { set: { archived_at: null }, action: 'recuperado' };
       });
       if (!report) res.status(404).json({ error: 'Reporte no encontrado.' });
-      else res.json({ report });
+      else res.json({ report: withoutTracking(report) });
     } catch (err) {
       storageError(res, err);
     }
@@ -299,7 +400,7 @@ export function createQuickReportsRouter(submitLimiter: RequestHandler): Router 
       return;
     }
     if (current.published_code) {
-      res.json({ report: current });
+      res.json({ report: withoutTracking(current) });
       return;
     }
     try {
@@ -312,7 +413,7 @@ export function createQuickReportsRouter(submitLimiter: RequestHandler): Router 
       });
       const report = await change(current.id, actorLabel(res.locals.actor as ResolvedActor), (r) =>
         r.published_code ? null : { set: { published_code: item.code }, action: 'a_revision' });
-      res.json({ report });
+      res.json({ report: report && withoutTracking(report) });
     } catch (err) {
       storageError(res, err);
     }
@@ -326,14 +427,18 @@ export function createQuickReportsRouter(submitLimiter: RequestHandler): Router 
       return;
     }
     try {
-      const erased = await inTurn(async () => {
+      const done = await inTurn(async () => {
         const report = reports.get(req.params.id);
         if (!report?.archived_at) return false;
+        const { id, idempotency_key } = report;
+        // Solo quedan el código y la clave al azar: nada de la persona.
+        if (idempotency_key) await storage.put(`erased/${id}.json`, Buffer.from(JSON.stringify({ id, idempotency_key })));
         await Promise.all(report.photos.map((p) => storage.remove(p.key)));
-        await storage.remove(recordKey(report.id));
-        return reports.delete(report.id);
+        await storage.remove(recordKey(id));
+        if (idempotency_key) erased.set(idempotency_key, id);
+        return reports.delete(id);
       });
-      if (!erased) {
+      if (!done) {
         res.status(409).json({ error: 'Archívalo primero.' });
         return;
       }

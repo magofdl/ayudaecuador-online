@@ -31,7 +31,7 @@ function eagerModules(entry: string): Set<string> {
       if (next) pending.push(next);
     }
   }
-  return new Set([...seen].map((file) => path.relative(ROOT, file)));
+  return new Set([...seen].map((file) => path.relative(ROOT, file).replaceAll(path.sep, '/')));
 }
 
 describe('carga inicial', () => {
@@ -54,11 +54,11 @@ describe('carga inicial', () => {
     'FactCheckDesk',
     'FederatedOpsHub',
     'GovernanceHub',
-    'HumanitarianMapDeck',
     'InfrastructureReportsPanel',
     'LndReportBuilder',
     'LndSemanticExplorer',
     'OntologyAtlasHub',
+    'OsmFallbackMap',
     'PaquidermusAppManager',
     'QuickIntakeHub',
     'ReunificationPhase2Deck',

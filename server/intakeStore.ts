@@ -1,3 +1,4 @@
+import type { HelpType } from '../src/types/centerHelp.ts';
 import crypto from 'node:crypto';
 import { EL_NINO_2026_RECORDS, type CuratedTimelineRecord } from './elNino2026Seed.ts';
 import {
@@ -13,6 +14,8 @@ import {
 import { verifyOntologyEdgesAgainstData } from './graphVerify.ts';
 import { redactSensitiveData } from './sourcesStore.ts';
 import { loadPersisted, mergeSavedWithSeeds, refreshUntouched, savePersisted } from './persistence.ts';
+import { relabelSources } from './sourceLabels.ts';
+import { BANK_ACCOUNT, ID_CARD } from './plainText.ts';
 
 export type IntakeFlow = 'centros' | 'necesidades' | 'vias_alertas';
 
@@ -63,7 +66,11 @@ export interface IntakeItem {
   public_contact: string | null;
   operating_hours: string | null;
   items_or_capacity: string | null;
+  /** Lo que el lugar entrega a la gente («Dónde hay ayuda»). */
+  help_types?: HelpType[];
   alternate_route: string | null;
+  /** Número de la troncal que nombra la fuente (E20): el mapa público dibuja su trazado. */
+  route_ref?: string;
   flyer_image_data_url: string | null;
   ocr_text: string | null;
   text_incomplete: boolean;
@@ -232,8 +239,8 @@ function detectProvinceFromText(text: string): { province: string; city: string 
 function sanitizeOperationalContact(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const cleaned = raw
-    .replace(/(cuenta\s*(?:de\s*)?(?:ahorros?|corriente)?\s*[:#-]?\s*)(\d[\d\s-]{6,18}\d)/gi, '[CUENTA OMITIDA]')
-    .replace(/(c\.?\s?i\.?\s*[:#-]?\s*)(\d{10})/gi, '[C.I. OMITIDA]')
+    .replace(BANK_ACCOUNT, '[CUENTA OMITIDA]')
+    .replace(ID_CARD, '[C.I. OMITIDA]')
     .trim();
   return cleaned ? cleaned.slice(0, 120) : null;
 }
@@ -244,6 +251,8 @@ function seedFromPublicElNino(): IntakeItem[] {
     // STRICTLY exclude Phase 2 protected records
     if (!rec.is_public || rec.category === 'protegido_fase_2') continue;
     const cat = rec.category as IntakeCategory;
+    // El centro de la ciudad no es el lugar: sin punto propio, sale solo en la lista.
+    const exact = rec.location_precision !== 'ciudad';
     out.push({
       id: `in_seed_${rec.id}`,
       code: `REC-${rec.id.toUpperCase()}`,
@@ -256,12 +265,14 @@ function seedFromPublicElNino(): IntakeItem[] {
       province: rec.province || 'Por confirmar',
       city: rec.city && rec.city !== 'No indicada' ? rec.city : 'Por confirmar',
       address_or_ref: rec.address_or_ref,
-      latitude: null,
-      longitude: null,
+      latitude: exact ? rec.latitude ?? null : null,
+      longitude: exact ? rec.longitude ?? null : null,
       public_contact: rec.public_contact,
       operating_hours: rec.operating_hours,
       items_or_capacity: rec.items_or_capacity,
+      ...(rec.help_types ? { help_types: rec.help_types } : {}),
       alternate_route: rec.alternate_route,
+      ...(rec.route_ref ? { route_ref: rec.route_ref } : {}),
       flyer_image_data_url: null,
       ocr_text: null,
       text_incomplete: false,
@@ -279,14 +290,14 @@ function seedFromPublicElNino(): IntakeItem[] {
       last_confirmed_at: rec.published_at,
       ttl_hours: TTL_BY_CATEGORY[cat] || getDefaultTtl(cat),
       operational_status: mapSeedOperationalStatus(rec),
-      curation_state: rec.needs_verification ? 'por_confirmar' : 'aprobado',
+      curation_state: rec.merged_into ? 'descartado' : rec.needs_verification ? 'por_confirmar' : 'aprobado',
       verification_tier: mapSeedTier(rec),
       relocation_history: [],
       possible_duplicate_of: null,
       merged_from_ids: [],
       curator_note: rec.verification_note,
-      created_at: rec.published_at,
-      updated_at: rec.published_at,
+      created_at: rec.reviewed_at ?? rec.published_at,
+      updated_at: rec.reviewed_at ?? rec.published_at,
     });
   }
   return out;
@@ -301,7 +312,10 @@ function persistIntakeState(): void {
 const savedIntake = loadPersisted<IntakeItem[]>('intake');
 if (Array.isArray(savedIntake) && savedIntake.length > 0) {
   const validSaved = savedIntake.filter((item) => item && typeof item.id === 'string');
-  const merged = mergeSavedWithSeeds(intakeStore, refreshUntouched(intakeStore, validSaved));
+  // El número de la troncal sale del código, como la ubicación de las vías: llega aunque el registro ya esté guardado.
+  const routes = new Map(intakeStore.flatMap((i) => (i.route_ref ? [[i.id, i.route_ref] as const] : [])));
+  const withRoutes = refreshUntouched(intakeStore, validSaved).map(relabelSources).map((item) => (routes.has(item.id) ? { ...item, route_ref: routes.get(item.id) } : item));
+  const merged = mergeSavedWithSeeds(intakeStore, withRoutes);
   intakeStore.splice(0, intakeStore.length, ...merged);
 }
 
@@ -411,7 +425,7 @@ export function listIntakeItems(filters?: {
 
   const filtered = allEnriched
     .filter((i) => {
-      if (!includeDiscarded && i.curation_state === 'descartado') return false;
+      if (!includeDiscarded && state !== 'descartado' && i.curation_state === 'descartado') return false;
       if (flow && i.flow !== flow) return false;
       if (state && i.curation_state !== state) return false;
       if (prov && i.province.toLowerCase() !== prov) return false;
@@ -443,6 +457,8 @@ export function createIntakeReport(input: {
   idempotency_key?: string | null;
   source_published_at?: string | null;
   note_tweet?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
 }): { item: EnrichedIntakeItem; deduplicated: boolean } {
   const key = input.idempotency_key?.trim() || null;
   if (key) {
@@ -501,8 +517,8 @@ export function createIntakeReport(input: {
     province,
     city,
     address_or_ref: input.address_or_ref?.trim().slice(0, 220) || null,
-    latitude: null,
-    longitude: null,
+    latitude: typeof input.latitude === 'number' && Number.isFinite(input.latitude) ? input.latitude : null,
+    longitude: typeof input.longitude === 'number' && Number.isFinite(input.longitude) ? input.longitude : null,
     public_contact: cleanContact,
     operating_hours: null,
     items_or_capacity: null,
@@ -566,6 +582,8 @@ function performIntakeActionInternal(
     source_label?: string;
     target_code?: string;
     note?: string;
+    latitude?: number | null;
+    longitude?: number | null;
   }
 ):
   | { item: EnrichedIntakeItem; impact_preview?: ImpactPreviewResult; error?: undefined; requires_double_confirm?: undefined }
@@ -609,6 +627,10 @@ function performIntakeActionInternal(
     if (input.address_or_ref?.trim()) item.address_or_ref = input.address_or_ref.trim().slice(0, 220);
     if (input.public_contact !== undefined) item.public_contact = sanitizeOperationalContact(input.public_contact);
     if (input.operating_hours?.trim()) item.operating_hours = input.operating_hours.trim().slice(0, 120);
+    if (typeof input.latitude === 'number' && Number.isFinite(input.latitude) && typeof input.longitude === 'number' && Number.isFinite(input.longitude)) {
+      item.latitude = input.latitude;
+      item.longitude = input.longitude;
+    }
     item.curator_note = input.note?.trim().slice(0, 240) || `Aprobado por ${input.actor_role}.`;
     return { item: enrichItem(item, Date.now()) };
   }
@@ -696,6 +718,13 @@ function performIntakeActionInternal(
     if (input.address_or_ref !== undefined) item.address_or_ref = input.address_or_ref.trim().slice(0, 220) || null;
     if (input.public_contact !== undefined) item.public_contact = sanitizeOperationalContact(input.public_contact);
     if (input.operating_hours !== undefined) item.operating_hours = input.operating_hours.trim().slice(0, 120) || null;
+    if (input.latitude === null && input.longitude === null) {
+      item.latitude = null;
+      item.longitude = null;
+    } else if (typeof input.latitude === 'number' && Number.isFinite(input.latitude) && typeof input.longitude === 'number' && Number.isFinite(input.longitude)) {
+      item.latitude = input.latitude;
+      item.longitude = input.longitude;
+    }
     if (input.source_url?.trim() && !item.sources.some((s) => s.url === input.source_url!.trim())) {
       item.sources.push({
         url: input.source_url.trim(),
