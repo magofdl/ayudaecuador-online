@@ -66,7 +66,14 @@ test('cifra todo el contenido con una clave no exportable por registro y valida 
   assert.notDeepEqual(first.ciphertext, second.ciphertext);
   assert.deepEqual(await openPending(structuredClone(first), item), payload(item.key));
   assert.equal(new TextDecoder().decode(first.ciphertext).includes('0991234567'), false);
-  await assert.rejects(crypto.subtle.exportKey('raw', first.secretKey), { name: 'InvalidAccessException' });
+  // El nombre del error depende de la versión de Node: 22 lanza
+  // «InvalidAccessException» y 26 «InvalidAccessError». La prueba es que la
+  // clave NO se puede exportar; el nombre cambió, la garantía no.
+  await assert.rejects(crypto.subtle.exportKey('raw', first.secretKey), (err: unknown) => {
+    const name = (err as { name?: string } | null)?.name;
+    assert.match(String(name), /^InvalidAccess(?:Exception|Error)$/, `nombre inesperado: ${name}`);
+    return true;
+  });
   await assert.rejects(openPending(first, { ...item, key: 'otro' }), { name: 'DataError' });
   await assert.rejects(openPending(first, { ...item, kind: 'reporte' }), { name: 'DataError' });
   await assert.rejects(openPending(first, { ...item, saved_at: '2026-12-22T12:00:00Z' }), { name: 'DataError' });
