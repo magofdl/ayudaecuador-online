@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight, LockOpen } from 'lucide-react';
 import { curatorAuthHeaders } from '../lib/curatorSession';
 import type { TeamWallPost } from '../types/wall';
-import type { QuickReport } from '../types/quickReports';
+import { needsDeliveryReview, type QuickReport } from '../types/quickReports';
 import type { RightsRequest } from '../types/rightsRequests';
 import type { IntakeTab } from './QuickIntakeHub';
 import { HELP_ARRIVED } from './HelpAlerts';
@@ -56,6 +56,13 @@ export default function TeamHome({
         const reports = (quick.value.reports as QuickReport[]).filter((r) => !r.archived_at);
         const fresh = reports.filter((r) => r.status === 'nuevo');
         const help = fresh.filter((r) => r.kind === 'ayuda');
+        const reviews = reports.filter(needsDeliveryReview);
+        if (reviews.length) {
+          next.push({
+            title: 'Entregas por revisar', meta: 'Quien pidió ayuda sigue esperando o recibió solo una parte',
+            count: reviews.length, urgent: true, target: 'intake',
+          });
+        }
         const doing = reports.filter((r) => r.status === 'en_atencion').length;
         const oldest = fresh.map((r) => r.created_at).sort()[0];
         const rest = [oldest && `El más antiguo llegó ${ago(oldest)}`, doing > 0 && `${doing} en atención`].filter(Boolean).join('. ');
