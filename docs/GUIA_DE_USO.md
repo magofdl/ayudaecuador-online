@@ -90,7 +90,8 @@ El servidor comprueba estos permisos. En el código los roles se llaman `field_r
    - **Qué recibe**: se ve en «Quiero donar».
    - **Lo que necesita**: se ve en la portada. Marca lo que ya se cubrió para que no llegue de más.
    - **Qué entrega a la gente**: se ve en «Dónde hay ayuda». Pulsa **Sigue igual** cada día. A las 36 horas sin confirmar deja de salir, pero no se borra. Si ya no se entrega, retíralo enseguida: alguien puede estar en camino.
-4. Cuando llegue una donación, confírmala en **Donaciones → Confirmar recepción**.
+4. Durante las últimas seis horas, **Por atender** te avisa de las entregas de tus centros que van a dejar de aparecer. Pulsa el aviso para abrir el centro. Revisa el horario y lo que queda antes de confirmar, guardar cambios o pulsar **Ya no se entrega**. Abrir el aviso no renueva el plazo.
+5. Cuando llegue una donación, confírmala en **Donaciones → Confirmar recepción**.
 
 La portada se actualiza cada dos minutos.
 

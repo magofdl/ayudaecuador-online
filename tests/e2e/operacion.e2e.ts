@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './soporte/base.ts';
 import {
-  CENTRO, crearCentro, crearDonacion, crearEnvioMuro, crearPedido, crearReporte, crearSolicitudCentro, crearSolicitudDatos, NOMBRE_CENTRO, pedidos, PRIVADO,
+  CENTRO, crearCentro, crearDonacion, crearEnvioMuro, crearPedido, crearReporte, crearSolicitudCentro, crearSolicitudDatos, NOMBRE_CENTRO, pedidos, PRIVADO, publicarAyudaPorVencer,
 } from './soporte/datos.ts';
 
 const main = (page: Page) => page.getByRole('main');
@@ -604,6 +604,34 @@ test('OPE-18 · Publicar dónde se entrega ayuda', async ({ page, app, abrir, en
   await page.getByRole('button', { name: 'Ya no se entrega' }).click();
   await expect(page.getByText('Listo: ya no sale en «Dónde hay ayuda».')).toBeVisible();
   await enPublico(false);
+});
+
+test('OPE-26 · Confirmar la ayuda antes de que venza', async ({ page, app, entrar, abrir }) => {
+  const slug = await crearCentro(app);
+  const help = await publicarAyudaPorVencer(app, slug);
+  await page.clock.install();
+  await entrar('coordinator');
+  await abrir('panel');
+  const task = page.getByRole('list', { name: 'Por atender' }).getByRole('button', { name: /Confirmar la ayuda/ });
+  await expect(task).toContainText(NOMBRE_CENTRO);
+  await task.click();
+  await expect(page.getByLabel('Centro', { exact: true })).toHaveValue(slug);
+  const warning = page.getByText('La publicación está por vencer', { exact: true });
+  await expect(warning).toBeVisible();
+  const hours = page.getByLabel('A qué hora se entrega');
+  await hours.fill('Otro horario sin guardar');
+  await page.clock.fastForward(11 * 60_000);
+  await expect(page.getByText('No se ve en público', { exact: true })).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await expect(hours).toHaveValue('Otro horario sin guardar');
+  await page.getByRole('button', { name: 'Sigue igual' }).click();
+  await expect(page.getByText('Se ve en público', { exact: true })).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await expect(hours).toHaveValue('Otro horario sin guardar');
+  expect((await app.api('GET', `/api/v1/centers/${slug}/help`, { rol: 'coordinator' })).body.help.hours).toBe(help.hours);
+  await abrir('panel');
+  await expect(page.getByRole('list', { name: 'Por atender' })).toBeVisible();
+  await expect(task).toHaveCount(0);
 });
 
 test('OPE-19 · Pedidos por cantón', async ({ page, app, abrir, entrar }) => {

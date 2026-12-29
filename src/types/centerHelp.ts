@@ -43,6 +43,15 @@ export const helpExpiresAt = (confirmedAt: string): string => new Date(Date.pars
 
 export const isHelpCurrent = (confirmedAt: string, now = Date.now()): boolean => now < Date.parse(confirmedAt) + HELP_HOURS * 3_600_000;
 
+export type HelpReminder = Pick<HelpPlace, 'slug' | 'name' | 'expires_at'>;
+
+/** Las últimas seis horas permiten revisar la publicación sin cambiar su vencimiento. */
+export function helpWindow(expiresAt: string, now = Date.now()): 'current' | 'expiring' | 'expired' {
+  const left = Date.parse(expiresAt) - now;
+  if (!Number.isFinite(left) || left <= 0) return 'expired';
+  return left <= 6 * 3_600_000 ? 'expiring' : 'current';
+}
+
 const list = new Intl.ListFormat('es', { type: 'conjunction' });
 /** «Agua y comida». */
 export function helpWords(types: HelpType[]): string {

@@ -1,5 +1,5 @@
 import { Router, type ErrorRequestHandler, type Request } from 'express';
-import { HELP_HOURS, HELP_TYPES, type CenterHelp } from '../src/types/centerHelp.ts';
+import { HELP_HOURS, HELP_TYPES, helpWindow, type CenterHelp, type HelpReminder } from '../src/types/centerHelp.ts';
 import { NEED_CATEGORIES, type NeedCategory, type PreviewNeed } from '../src/types/sitedeck.ts';
 import { actorLabel, requireRole, type ResolvedActor } from './auth/actor.ts';
 import {
@@ -56,6 +56,18 @@ export function createCentersRouter(): Router {
   const router = Router();
 
   router.get('/public/centers/help', (_req, res) => void res.json({ valid_hours: HELP_HOURS, places: listHelpPlaces() }));
+
+  router.get('/v1/centers/help-reminders', (req, res) => {
+    const actor = requireRole(req, res, OPERATORS, 'Tu credencial no puede cambiar centros.');
+    if (!actor) return;
+    const now = Date.now();
+    const reminders: HelpReminder[] = listHelpPlaces()
+      .filter(place => helpWindow(place.expires_at, now) === 'expiring' && worksAtCenter(actor, place.slug))
+      .map(({ slug, name, expires_at }) => ({ slug, name, expires_at }))
+      .sort((a, b) => a.expires_at.localeCompare(b.expires_at));
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.json({ reminders });
+  });
 
   router.get('/v1/centers/:slug/help', (req, res) => {
     const actor = requireRole(req, res, OPERATORS, 'Tu credencial no puede cambiar centros.');

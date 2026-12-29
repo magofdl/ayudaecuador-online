@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight, LockOpen } from 'lucide-react';
 import { curatorAuthHeaders } from '../lib/curatorSession';
+import { formatStamp } from '../lib/situation';
+import type { HelpReminder } from '../types/centerHelp';
 import type { TeamWallPost } from '../types/wall';
 import type { QuickReport } from '../types/quickReports';
 import type { RightsRequest } from '../types/rightsRequests';
@@ -10,7 +12,7 @@ import { deadline } from './RightsInbox';
 import { Button, Empty, Notice, Page, Section, Skeleton } from './ui/admin';
 
 type Target = 'intake' | 'infra' | 'verification' | 'centers';
-interface Task { title: string; meta: string; count?: number; urgent?: boolean; target: Target; tab?: IntakeTab }
+interface Task { title: string; meta: string; count?: number; urgent?: boolean; target: Target; tab?: IntakeTab; center?: string }
 
 const getJson = async (url: string) => {
   const res = await fetch(url, { headers: curatorAuthHeaders() });
@@ -25,13 +27,14 @@ const ago = (iso: string) => {
 
 /** Portada del equipo: solo lo que espera una decisión, con cantidades leídas de los datos. */
 export default function TeamHome({
-  canSeePrivate, canSeeRights, unencrypted, onOpenSession, onGo, children,
+  canSeePrivate, canSeeRights, canEditCenters, unencrypted, onOpenSession, onGo, children,
 }: {
   canSeePrivate: boolean;
   canSeeRights: boolean;
+  canEditCenters: boolean;
   unencrypted: boolean;
   onOpenSession: () => void;
-  onGo: (view: Target, tab?: IntakeTab) => void;
+  onGo: (view: Target, tab?: IntakeTab, center?: string) => void;
   children: ReactNode;
 }) {
   const [tasks, setTasks] = useState<Task[] | null>(null);
@@ -41,7 +44,7 @@ export default function TeamHome({
   useEffect(() => {
     let alive = true;
     const load = async () => {
-      const [quick, intake, infra, sources, wall, rights, entities] = await Promise.allSettled([
+      const [quick, intake, infra, sources, wall, rights, entities, reminders] = await Promise.allSettled([
         canSeePrivate ? getJson('/api/v1/quick-reports') : Promise.resolve(null),
         getJson('/api/v1/intake'),
         getJson('/api/v1/infrastructure'),
@@ -49,6 +52,7 @@ export default function TeamHome({
         canSeePrivate ? getJson('/api/v1/muro/equipo') : Promise.resolve(null),
         canSeeRights ? getJson('/api/admin/lopdp/arco-requests') : Promise.resolve(null),
         getJson('/api/v1/governance/entities?status=pendiente'),
+        canEditCenters ? getJson('/api/v1/centers/help-reminders') : Promise.resolve(null),
       ]);
       if (!alive) return;
       const next: Task[] = [];
@@ -61,6 +65,14 @@ export default function TeamHome({
         const rest = [oldest && `El más antiguo llegó ${ago(oldest)}`, doing > 0 && `${doing} en atención`].filter(Boolean).join('. ');
         if (fresh.length + doing > 0) {
           next.push({ title: 'Pedidos y reportes nuevos', meta: [`${help.length} piden ayuda`, rest].filter(Boolean).join('. '), count: fresh.length, urgent: help.length > 0, target: 'intake' });
+        }
+      }
+      if (reminders.status === 'fulfilled' && Array.isArray(reminders.value?.reminders)) {
+        for (const place of reminders.value.reminders as HelpReminder[]) {
+          next.push({
+            title: `Confirmar la ayuda de ${place.name}`, meta: `Deja de salir en «Dónde hay ayuda» el ${formatStamp(place.expires_at)}`,
+            target: 'centers', center: place.slug,
+          });
         }
       }
       if (entities.status === 'fulfilled') {
@@ -94,7 +106,7 @@ export default function TeamHome({
         }
       }
       setTasks(next);
-      setFailed([quick, intake, infra, sources, wall, rights, entities].filter((r) => r.status === 'rejected').length);
+      setFailed([quick, intake, infra, sources, wall, rights, entities, reminders].filter((r) => r.status === 'rejected').length);
     };
     void load();
     const timer = window.setInterval(() => document.hidden || void load(), 60_000);
@@ -104,7 +116,7 @@ export default function TeamHome({
       window.removeEventListener(HELP_ARRIVED, load);
       window.clearInterval(timer);
     };
-  }, [canSeePrivate, canSeeRights, nonce]);
+  }, [canSeePrivate, canSeeRights, canEditCenters, nonce]);
 
   return (
     <Page>
@@ -129,9 +141,9 @@ export default function TeamHome({
               </li>
             )}
             {tasks.map((t) => (
-              <li className="adm-row" key={t.title}>
-                <button type="button" className="adm-row__head" onClick={() => onGo(t.target, t.tab)}>
-                  <span className={`adm-task__count${t.urgent ? ' adm-task__count--urgent' : ''}`}>{t.count}</span>
+              <li className="adm-row" key={t.center ?? t.title}>
+                <button type="button" className="adm-row__head" onClick={() => onGo(t.target, t.tab, t.center)}>
+                  {t.count !== undefined && <span className={`adm-task__count${t.urgent ? ' adm-task__count--urgent' : ''}`}>{t.count}</span>}
                   <span className="adm-row__text">
                     <span className="adm-row__title">{t.title}</span>
                     <span className="adm-row__meta">{t.meta}</span>

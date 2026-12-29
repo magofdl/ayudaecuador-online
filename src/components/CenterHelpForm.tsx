@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { formatStamp } from '../lib/situation';
-import { HELP_HOURS, HELP_TYPES, type CenterHelp, type HelpType } from '../types/centerHelp';
-import { Actions, Button, Check, Fields, LoadError, Section, Skeleton, Status, TextAreaField, TextField } from './ui/admin';
+import { HELP_HOURS, HELP_TYPES, helpWindow, type CenterHelp, type HelpType } from '../types/centerHelp';
+import { Actions, Button, Check, Fields, LoadError, Notice, Section, Skeleton, Status, TextAreaField, TextField } from './ui/admin';
 
 export type OwnHelp = CenterHelp & { expires_at: string; current: boolean };
 type Draft = Pick<CenterHelp, 'types' | 'hours' | 'notes'>;
@@ -35,12 +35,28 @@ export default function CenterHelpForm({ load, save, closed, busy }: {
   }, []);
   useEffect(() => void read(), [read]);
 
+  // El gestor puede dejar el formulario abierto durante todo el turno. No recargamos su borrador.
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!help?.current) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [help]);
+  const phase = help?.current ? helpWindow(help.expires_at, now) : 'expired';
+  const current = phase !== 'expired';
+
   const publish = async (e: FormEvent) => {
     e.preventDefault();
     if (await save(draft, 'Publicado: ya sale en «Dónde hay ayuda».')) await read();
   };
   // Confirmar repite lo publicado, no lo que esté a medio escribir
-  const renew = async () => { if (await save(draftOf(help!), help!.current ? 'Confirmado: sigue en «Dónde hay ayuda».' : 'Confirmado: vuelve a salir en «Dónde hay ayuda».')) await read(true); };
+  const renew = async () => { if (await save(draftOf(help!), current ? 'Confirmado: sigue en «Dónde hay ayuda».' : 'Confirmado: vuelve a salir en «Dónde hay ayuda».')) await read(true); };
   const withdraw = async () => { if (await save(null, 'Listo: ya no sale en «Dónde hay ayuda».')) await read(); };
 
   return (
@@ -53,14 +69,19 @@ export default function CenterHelpForm({ load, save, closed, busy }: {
           {help ? (
             <>
               <div className="pub-stack" style={{ gap: '0.25rem' }}>
-                <div>{help.current && !closed ? <Status tone="success">Se ve en público</Status> : <Status tone="warn">No se ve en público</Status>}</div>
+                <div>{current && !closed ? <Status tone="success">Se ve en público</Status> : <Status tone="warn">No se ve en público</Status>}</div>
                 <p>
                   {/* La hora termina en «p. m.»: por eso va en medio de la frase o al final de una sin punto. */}
-                  {help.current && !closed ? `Desde el ${formatStamp(help.confirmed_at)} hasta el ${formatStamp(help.expires_at)}`
-                    : help.current ? 'El centro está cerrado: vuelve a salir cuando lo abras.'
+                  {current && !closed ? `Desde el ${formatStamp(help.confirmed_at)} hasta el ${formatStamp(help.expires_at)}`
+                    : current ? 'El centro está cerrado: vuelve a salir cuando lo abras.'
                       : `Desde el ${formatStamp(help.confirmed_at)} nadie lo confirma. Si sigue igual, confírmalo y vuelve a salir.`}
                 </p>
               </div>
+              {!closed && phase === 'expiring' && (
+                <Notice tone="warn" title="La publicación está por vencer" live="status">
+                  <p>Revisa lo que entregas y el horario. Si nada cambió, pulsa «Sigue igual». Si se agotó, pulsa «Ya no se entrega».</p>
+                </Notice>
+              )}
               <Actions>
                 <Button busy={busy} onClick={() => void renew()}>Sigue igual</Button>
                 <Button variant="quiet" busy={busy} onClick={() => void withdraw()}>Ya no se entrega</Button>
