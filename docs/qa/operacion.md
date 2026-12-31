@@ -110,6 +110,12 @@ Cómo se usan: [README](README.md).
 - **Pasos:** en «Actualizar un centro», marcar que se entrega agua, con un teléfono en el texto. Quitarlo y publicar. Volver cuando ya venció y pulsar «Sigue igual». Cerrar el centro y abrirlo. Pulsar «Ya no se entrega».
 - **Resultado esperado:** con un teléfono no se publica. El visitante ve el lugar solo mientras está publicado y el centro abierto. Lo vencido no se borra: se confirma con un toque.
 
+## OPE-26 · Confirmar la ayuda antes de que venza
+
+- **Rol:** coordinación
+- **Pasos:** abrir «Por atender» cuando un centro está en las últimas seis horas. Pulsar su aviso, editar el horario y confirmar lo que ya se entrega. Dejar pasar el plazo en otra consulta.
+- **Resultado esperado:** el aviso abre ese centro. Leerlo no renueva el plazo. «Sigue igual» quita el aviso y conserva el borrador. Si nadie confirma, la ficha abierta deja de indicar que la ayuda está visible.
+
 ## OPE-19 · Pedidos por cantón
 
 - **Rol:** coordinación

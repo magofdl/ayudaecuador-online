@@ -44,7 +44,8 @@ async function send(method: string, url: string, body?: unknown) {
   return data;
 }
 
-export default function OperationalWorkflowsDeck({ activeRole, centers, onChanged }: {
+export default function OperationalWorkflowsDeck({ activeRole, centers, onChanged, helpCenter }: {
+  helpCenter?: string;
   activeRole: TacticalRoleId;
   centers: PreviewCenter[];
   /** Algo cambió en el servidor: hay que volver a pedir los centros. */
@@ -53,7 +54,7 @@ export default function OperationalWorkflowsDeck({ activeRole, centers, onChange
   const reviews = REVIEWERS.includes(activeRole);
   const assigns = ADMINS.includes(activeRole);
   const isManager = activeRole === 'center_admin';
-  const [view, setView] = useState<View>(reviews ? 'cola' : isManager ? 'centro' : 'registrar');
+  const [view, setView] = useState<View>(isManager || (reviews && helpCenter) ? 'centro' : reviews ? 'cola' : 'registrar');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -119,7 +120,7 @@ export default function OperationalWorkflowsDeck({ activeRole, centers, onChange
 
       {view === 'registrar' && <RegisterCenter onSent={() => { void load(); }} />}
 
-      {view === 'centro' && <CenterEditor centers={centers} isManager={isManager} assigns={assigns} busy={busy} run={run} />}
+      {view === 'centro' && <CenterEditor initialSlug={helpCenter} centers={centers} isManager={isManager} assigns={assigns} busy={busy} run={run} />}
 
       {view === 'avisos' && !failed && (
         <>
@@ -234,10 +235,10 @@ function AcceptsForm({ center, busy, save }: { center: PreviewCenter; busy: bool
   );
 }
 
-function CenterEditor({ centers, isManager, assigns, busy, run }: { centers: PreviewCenter[]; isManager: boolean; assigns: boolean; busy: boolean; run: Run }) {
+function CenterEditor({ initialSlug, centers, isManager, assigns, busy, run }: { initialSlug?: string; centers: PreviewCenter[]; isManager: boolean; assigns: boolean; busy: boolean; run: Run }) {
   const [mine, setMine] = useState<string[] | null>(null);
   const [managers, setManagers] = useState<Manager[]>([]);
-  const [slug, setSlug] = useState('');
+  const [slug, setSlug] = useState(initialSlug ?? '');
   const [item, setItem] = useState('');
   const [quantity, setQuantity] = useState('');
   const [category, setCategory] = useState<PreviewNeed['category']>('agua');
@@ -254,7 +255,8 @@ function CenterEditor({ centers, isManager, assigns, busy, run }: { centers: Pre
 
   if (isManager && !mine) return <Skeleton rows={3} />;
   const options = isManager ? centers.filter((c) => mine!.includes(c.slug)) : centers;
-  const center = options.find((c) => c.slug === slug) ?? options[0];
+  const center = slug ? options.find((c) => c.slug === slug) : options[0];
+  if (slug && !center) return <Empty title="No encontramos este centro en tu lista"><Button variant="quiet" onClick={() => setSlug('')}>Ver mis centros</Button></Empty>;
   if (!center) return <Empty title="Todavía no tienes un centro asignado">Pide a coordinación que te asigne tu centro. Después vuelve a abrir esta página.</Empty>;
 
   const patch = (body: object) => send('PATCH', `/api/v1/centers/${encodeURIComponent(center.slug)}`, body);

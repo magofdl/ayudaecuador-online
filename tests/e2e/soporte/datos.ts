@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type Page } from 'playwright/test';
+import { HELP_HOURS } from '../../../src/types/centerHelp.ts';
 import type { Servidor } from './servidor.ts';
 
 /** Una imagen que el navegador puede abrir y achicar, como la de un teléfono. */
@@ -56,6 +57,17 @@ export async function crearCentro(app: Servidor, nombre = NOMBRE_CENTRO): Promis
   expect((await app.api('PATCH', `/api/v1/governance/entities/${id}/status`, { rol: 'coordinator', body: { status: 'verificado' } })).status).toBe(200);
   const { body } = await app.api('GET', '/api/public/centers');
   return body.centers.find((c: { name: string }) => c.name === nombre).slug;
+}
+
+/** En una instancia nueva, el servidor carga una publicación a diez minutos de vencer y la guarda cifrada. */
+export async function publicarAyudaPorVencer(app: Servidor, slug: string) {
+  await app.detener();
+  const confirmed_at = new Date(Date.now() - HELP_HOURS * 3_600_000 + 10 * 60_000).toISOString();
+  const help = { types: ['agua'], hours: 'De 9:00 a 13:00', notes: '', confirmed_at };
+  const file = path.join(app.dir, 'datos', 'centers.json');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, saved_at: confirmed_at, data: { gives: { [slug]: help } } }));
+  await app.iniciar();
+  return help;
 }
 
 /** El centro empieza a salir en «Dónde hay ayuda». */

@@ -174,6 +174,7 @@ export default function App() {
     ])
   );
   const [infraReports, setInfraReports] = useState<InfrastructureReport[]>([]);
+  const [helpCenter, setHelpCenter] = useState<string>();
   const [externalFocusRequest, setExternalFocusRequest] = useState<{
     slug: string;
     openDrawer: boolean;
@@ -226,6 +227,7 @@ export default function App() {
     const applyHashRoute = () => {
       const hash = window.location.hash || '';
       if (!hash.startsWith('#lote-')) setLinkedLot(null);
+      if (hash !== '#solicitudes') setHelpCenter(undefined);
       if (hash.startsWith('#centro-')) {
         const slug = decodeURIComponent(hash.slice('#centro-'.length));
         if (slug) {
@@ -483,16 +485,21 @@ export default function App() {
           {activeView === 'overview' && (
             signedIn ? (
             <TeamHome
+              key={sessionRole}
+              canEditCenters={['super_admin', 'coordinator', 'official_media', 'center_admin'].includes(sessionRole)}
               canSeePrivate={sessionRole === 'coordinator' || sessionRole === 'super_admin'}
               canSeeRights={sessionRole === 'super_admin'}
               unencrypted={unencrypted}
               onOpenSession={() => setSessionOpen(true)}
-              onGo={(view, tab) => {
+              onGo={(view, tab, center) => {
                 setIntakeTab(tab ?? 'privados');
                 if (view === 'infra') setInfraSubTab('roads');
                 if (view === 'verification') setVerificationSubTab('sources');
-                if (view === 'centers') window.location.hash = 'solicitudes';
-                else goTo(view);
+                if (view === 'centers') {
+                  setExternalFocusRequest(null);
+                  setHelpCenter(center);
+                  window.location.hash = 'solicitudes';
+                } else goTo(view);
               }}
             >
               {overviewTools}
@@ -514,6 +521,7 @@ export default function App() {
 
           {activeView === 'centers' && (
             <SiteDeckPreview
+              helpCenter={helpCenter}
               selectedProvince={selectedProvince}
               onSelectProvince={setSelectedProvince}
               activeRole={activeRole}

@@ -32,6 +32,7 @@ interface SiteDeckPreviewProps {
   selectedProvince: string;
   onSelectProvince: (province: string) => void;
   activeRole: TacticalRoleId;
+  helpCenter?: string;
   infrastructureReports?: InfrastructureReport[];
   externalFocusRequest?: { slug: string; openDrawer: boolean; nonce: number } | null;
   onCentersChange?: (centers: PreviewCenter[]) => void;
@@ -58,6 +59,7 @@ export default function SiteDeckPreview({
   selectedProvince,
   onSelectProvince,
   activeRole,
+  helpCenter,
   infrastructureReports = [],
   externalFocusRequest,
   onCentersChange,
@@ -430,7 +432,7 @@ export default function SiteDeckPreview({
       )}
 
       {tab === 'solicitudes' && (
-        <OperationalWorkflowsDeck key={activeRole} activeRole={activeRole} centers={centers} onChanged={() => void refresh()} />
+        <OperationalWorkflowsDeck key={activeRole} activeRole={activeRole} helpCenter={helpCenter} centers={centers} onChanged={() => void refresh()} />
       )}
 
       <MapDetailModal
